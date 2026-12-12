@@ -624,6 +624,7 @@ RIVASAND02::updateTrialTangent(void)
 int
 RIVASAND02::setTangentType(int type)
 {
+    mCanReuseTrial = false;
     if (type != 0 && type != 1) return -1;
     if (type == mTangentType) return 0;
     mTangentType = type;
@@ -635,7 +636,23 @@ RIVASAND02::setTangentType(int type)
 int
 RIVASAND02::setTrialStrain(const Vector &strain)
 {
+    const bool reusable = mCanReuseTrial;
+    mCanReuseTrial = false;
     if (!mValid || strain.Size() != 6 || !finiteVector(strain)) return -1;
+    if (reusable) {
+        bool identical = true;
+        for (int i = 0; i < 6; ++i) {
+            const double a = strain(i), b = mTrialStrain(i);
+            if (std::memcmp(&a, &b, sizeof(double)) != 0) {
+                identical = false;
+                break;
+            }
+        }
+        if (identical) {
+            mCanReuseTrial = true;
+            return 0;
+        }
+    }
     mTrialStrain = strain;
     Vector increment = mTrialStrain - mCommittedStrain;
     mTrialPlasticLoading = mCommittedPlasticLoading;
@@ -698,6 +715,7 @@ RIVASAND02::setTrialStrain(const Vector &strain)
             mTrialState.mapping_stress_corrections==mCommittedState.mapping_stress_corrections &&
             mTrialState.mapping_monotone_caps==mCommittedState.mapping_monotone_caps;
     updateTrialTangent();
+    mCanReuseTrial = mReversalType == 3 && !mReversalLatch && mTangentType == 0;
     return 0;
 }
 
@@ -756,6 +774,7 @@ RIVASAND02::getRho(void)
 int
 RIVASAND02::commitState(void)
 {
+    mCanReuseTrial = false;
     mCommittedPlasticLoading = mTrialPlasticLoading;
     mCommittedStrain = mTrialStrain;
     mCommittedStress = mTrialStress;
@@ -768,6 +787,7 @@ RIVASAND02::commitState(void)
 int
 RIVASAND02::revertToLastCommit(void)
 {
+    mCanReuseTrial = false;
     mTrialPlasticLoading = mCommittedPlasticLoading;
     mTrialStrain = mCommittedStrain;
     mTrialStress = mCommittedStress;
@@ -781,6 +801,7 @@ RIVASAND02::revertToLastCommit(void)
 int
 RIVASAND02::revertToStart(void)
 {
+    mCanReuseTrial = false;
     mTrialPlasticLoading = mCommittedPlasticLoading = false;
     mTangentStatus = 0;
     mStage = mInitialStage;
@@ -801,7 +822,9 @@ RIVASAND02::revertToStart(void)
 NDMaterial *
 RIVASAND02::getCopy(void)
 {
-    return new RIVASAND02(*this);
+    auto *copy = new RIVASAND02(*this);
+    copy->mCanReuseTrial = false;
+    return copy;
 }
 
 NDMaterial *
@@ -985,6 +1008,7 @@ int
 RIVASAND02::recvSelf(int commitTag, Channel &theChannel,
                         FEM_ObjectBroker &theBroker)
 {
+    mCanReuseTrial = false;
     if (mReversalType != 1) {
         opserr << getClassType() << " -reversalType " << mReversalType
                << ": research checkpoints and channel transfer are disabled"
@@ -1208,6 +1232,7 @@ RIVASAND02::setParameter(const char **argv, int argc,
 int
 RIVASAND02::updateParameter(int responseID, Information &information)
 {
+    mCanReuseTrial = false;
     if (responseID == StageParameter) {
         const int requested = information.theInt;
         if (requested < 0 || requested > 2) return -1;

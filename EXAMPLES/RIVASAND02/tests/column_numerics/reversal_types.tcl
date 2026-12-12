@@ -58,7 +58,24 @@ proc history {name options expected speculative {path rotating}} {
             # Also check replacement of an unreverted Newton trial.
             trial [expr {$gx-.002}] [expr {$gy+.001}] [expr {$ez+.0002}]
         }
-        lappend result [trial $gx $gy $ez]
+        set accepted [trial $gx $gy $ez]
+        if {$expected == 3 && $speculative} {
+            # Repeat the solid strain, then replace it and return to it.
+            # Both the stress/state and the tangent must follow the trial.
+            set tangent [columnProbe matrix 1 tangent]
+            foreach replace {0 1} {
+                if {$replace} {
+                    if {[trial [expr {$gx+1.e-10}] $gy $ez] eq $accepted} {
+                        error "A changed type-3 strain reused an earlier response"
+                    }
+                }
+                if {[trial $gx $gy $ez] ne $accepted ||
+                    [columnProbe matrix 1 tangent] ne $tangent} {
+                    error "Repeated type-3 trial changed stress, state or tangent"
+                }
+            }
+        }
+        lappend result $accepted
         set events [expr {[eleResponse 1 reversals]-$reversals}]
         if {$events<0 || $events>1} {error "More than one reversal in a host increment"}
         columnProbe commit

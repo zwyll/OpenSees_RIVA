@@ -66,12 +66,15 @@ public:
     bool isValid(void) const;
     int setTangentType(int type);
     void setReversalLatch(bool on) {
+        mCanReuseTrial = false;
         mReversalLatch = on && mReversalType == 1;
     }
     void setFieldBiasMeanCorrection(bool on) {
+        mCanReuseTrial = false;
         mParameters.field_bias_mean_correction_enabled = on ? 1 : 0;
     }
     void setBiasReversibleVolumeEnabled(bool on) {
+        mCanReuseTrial = false;
         mParameters.base.bias_reversible_volume_enabled = on ? 1 : 0;
     }
 
@@ -115,6 +118,9 @@ private:
     int mStage;
     int mInitialStage;
     bool mValid;
+    // Transient validity of the current successful nonlinear trial.
+    // An exact repeat is eligible only until the next history or setting change.
+    bool mCanReuseTrial = false;
     int mTangentType = 0;
     int mTangentStatus = 0;
     bool mTrialPlasticLoading = false;
