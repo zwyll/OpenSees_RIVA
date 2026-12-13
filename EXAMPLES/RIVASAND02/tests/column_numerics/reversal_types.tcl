@@ -4,11 +4,11 @@ set output [lindex $argv 1]
 file mkdir $output
 set row {0.64 483.48301127222084 1.25 1.125 122.44207260468994 0.945 0.025 0.78 0.51 10 1.5 0.65}
 
-proc specimen {name options expected} {
+proc specimen {name options expected {initialXZ 0}} {
     global row
     wipe
     model BasicBuilder -ndm 3 -ndf 4
-    nDMaterial $name 1 {*}$row -stage 1 -initialStress -100 -100 -100 0 0 0 -nSub 16 -BiasVolume 1 {*}$options
+    nDMaterial $name 1 {*}$row -stage 1 -initialStress -100 -100 -100 0 0 $initialXZ -nSub 16 -BiasVolume 1 {*}$options
     foreach {n x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {
         node $n $x $y $z
     }
@@ -226,5 +226,39 @@ foreach {variant code} {consistent 1 bounded 2} {
     }
 }
 if {$response(consistent) eq $response(bounded)} {error "Cyclic path did not distinguish variants"}
+# Check repeated evaluations where the directional tangent actually differs
+# from the elastic tangent. The isotropic specimen above has zero static bias.
+set savedRow $row
+lset row 0 0.45
+foreach variant {consistent bounded} {
+    set options [list -reversalType 3 -reversalGuard 0.0001 -researchVariant $variant]
+    foreach tangent {0 3} {
+        specimen RIVASAND02 [concat $options [list -TanType $tangent]] 3 12
+        set response($tangent) {}
+        set stiffness($tangent) {}
+        foreach gx {0.0001 0.0003 0.0006 0.0003 0.0001 -0.0002 -0.0004 -0.0001 0.0002} {
+            set accepted [trial $gx 0 0]
+            set k [columnProbe matrix 1 tangent]
+            lappend response($tangent) $accepted
+            lappend stiffness($tangent) $k
+            if {[trial $gx 0 0] ne $accepted || [columnProbe matrix 1 tangent] ne $k} {
+                error "$variant repeated biased trial changed the response"
+            }
+            columnProbe commit
+            # At identical total strain the increment is now zero. An earlier
+            # nonzero trial is no longer a valid source for the tangent.
+            set zero [trial $gx 0 0]
+            set kz [columnProbe matrix 1 tangent]
+            columnProbe revert
+            if {[trial $gx 0 0] ne $zero || [columnProbe matrix 1 tangent] ne $kz} {
+                error "$variant committed trial retained a stale tangent"
+            }
+        }
+    }
+    if {$response(0) ne $response(3) || $stiffness(0) eq $stiffness(3)} {
+        error "$variant biased path must change tangent only"
+    }
+}
+set row $savedRow
 puts "REVERSAL_TYPES_COMPLETE: variants, parser, copies, defaults, alias, rollback, trial independence, eligibility guard, research restrictions"
 wipe

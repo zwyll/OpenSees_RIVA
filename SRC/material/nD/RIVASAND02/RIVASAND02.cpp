@@ -770,7 +770,10 @@ RIVASAND02::setTrialStrain(const Vector &strain)
             mTrialState.mapping_stress_corrections==mCommittedState.mapping_stress_corrections &&
             mTrialState.mapping_monotone_caps==mCommittedState.mapping_monotone_caps;
     updateTrialTangent();
-    mCanReuseTrial = mReversalType == 3 && !mReversalLatch && mTangentType == 0;
+    // The directional tangent also depends on committed branch history.
+    // Commit and revert invalidate this result even if the strain is unchanged.
+    mCanReuseTrial = mReversalType == 3 && !mReversalLatch &&
+                     (mTangentType == 0 || mTangentType == 3);
     return 0;
 }
 

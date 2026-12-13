@@ -131,8 +131,8 @@ tangent and substep count under user control.
 | Analysis | Options |
 |---|---|
 | Cyclic direct simple shear (CDSS) | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 3 -nSub 20` |
-| Explicit free-field column | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 0 -nSub 1` |
-| LEAP sloping ground | `-reversalType 3 -reversalGuard 0.0001 -researchVariant bounded -TanType 0 -nSub 4` |
+| Explicit free-field column | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 3 -nSub 1` |
+| LEAP sloping ground | `-reversalType 3 -reversalGuard 0.0001 -researchVariant bounded -TanType 3 -nSub 4` |
 
 Both variants use the initial void ratio to establish relative density and
 revise cyclic loading under static shear bias. Both check the loading branch
@@ -170,6 +170,13 @@ committed tangent-activity flag survive copying/restart in adapter revision
 the preceding G0-aware adapter-revision-1 checkpoints as elastic mode 0.
 See [usage and safeguards](../RIVASand/RIVASand_USER_GUIDE.md#tangent-and-convergence-considerations)
 and [validation](../RIVASand/CONTINUUM_TANGENT_VALIDATION.md).
+
+With `-reversalType 3` and `-TanType 0` or `-TanType 3`, the adapter can
+reuse a successful nonlinear trial if all six total strain components
+match bit for bit on the same material instance. The cached response
+includes the tangent. Commit, rollback, reset, a failed total strain trial,
+a change of settings or a material copy ends reuse. The default tangent
+remains 0. Type 3 requires one of the two research variants.
 
 ### Bias volume and reversal latch
 
