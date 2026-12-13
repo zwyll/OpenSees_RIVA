@@ -35,9 +35,8 @@
 
 namespace riva_ib_native {
 
-/* The first 116 calibrated values are held in base.  p_residual is a
- * Hercules-only production research control and remains zero here, so it is
- * not counted among the handoff's 249 values. */
+enum class ResearchVariant : int32_t { NoneSelected = 0, Consistent = 1, Bounded = 2 };
+
 typedef struct riva_ib_parameters_t {
     riva_parameters_t base;
 
@@ -198,10 +197,13 @@ typedef struct riva_ib_parameters_t {
 
     /* Derived once for the frozen material record; not a calibrated input. */
     double reference_relative_density_value;
+
+    // Per material, selected before initialization. Zero preserves the original kernel.
+    ResearchVariant variant;
 } riva_ib_parameters_t;
 
-/* base contains the first 38 logical handoff fields plus two Hercules lifecycle
- * flags.  The fields below complete the exact 63-field restart contract. */
+// The original restart and state recorder have 139 values. The bounded
+// variant has additional history and, like all type-3 materials, cannot restart.
 typedef struct riva_ib_state_t {
     riva_state_t base;
     double phase_irreversible_volume;
@@ -234,6 +236,8 @@ typedef struct riva_ib_state_t {
      * It is deliberately not updated inside constitutive substeps, so every
      * Newton trial from one committed state sees the same activation. */
     double field_bias_mean_activity;
+    // Bounded variant only. Negative until the first reversal after cyclic activation.
+    double cyclic_flow_origin;
 } riva_ib_state_t;
 
 /* The Python oracle uses NumPy's component-wise tensor division.  Keep that
@@ -728,6 +732,11 @@ RIVA_IB_HD static inline double riva_ib_mapping_gate(
         riva_ib_mapping_gate_raw(p,s);
 }
 
+RIVA_IB_HD static inline double riva_ib_mapping_threshold(const riva_ib_parameters_t *p)
+{
+    return p->variant==ResearchVariant::NoneSelected?1.e-14:0.;
+}
+
 RIVA_IB_HD static inline void riva_ib_intermediate_gates_raw(
     const riva_ib_parameters_t *p,const riva_ib_state_t *s,double *low,double *high)
 {
@@ -819,6 +828,17 @@ RIVA_IB_HD static inline double riva_ib_phase_dense_bias_gate(
 { const double onset=0.5*p->branch_compliance_bias_reference;
   return riva_ib_density_weight(p,s)*riva_smoothstep(
       riva_ib_projected_bias(s)/riva_max(onset,1.0e-14)); }
+
+// Dense response takes over as the intermediate-density memory fades.
+RIVA_IB_HD static inline double riva_ib_dense_transfer(
+    const riva_ib_parameters_t *p,const riva_ib_state_t *s)
+{
+    if (p->variant==ResearchVariant::NoneSelected || !p->phase_transformation_enabled ||
+        !s->base.cyclic_phase_active) return 0.0;
+    const double d=riva_ib_initial_density(s);
+    return riva_smoothstep((d-p->phase_accumulation_density_peak)/
+        (p->phase_accumulation_density_cutoff-p->phase_accumulation_density_peak));
+}
 
 RIVA_IB_HD static inline double riva_ib_phase_volume_gate_parent(
     const riva_ib_parameters_t *p,const riva_ib_state_t *s)
@@ -1106,7 +1126,8 @@ RIVA_IB_HD static inline double riva_ib_shakedown(
     const double raw=riva_ib_raw_shakedown(p,s,pressure);
     const double excess=riva_max(s->base.cyclic_amplitude-
         b->state_shakedown_dense_hardening_amplitude_onset,0.0);
-    const double dense=b->state_shakedown_dense_hardening_scale*
+    const double scale=b->state_shakedown_dense_hardening_scale;
+    const double dense=(scale+(10.-scale)*riva_ib_dense_transfer(p,s))*
         exp(-b->state_shakedown_dense_hardening_amplitude_decay*excess);
     const double branch=1.0+riva_ib_density_weight(p,s)*(dense-1.0);
     return riva_clip(1.0+(raw-1.0)*branch,1.0,b->state_shakedown_factor_maximum);
@@ -1139,8 +1160,15 @@ RIVA_IB_HD static inline double riva_ib_phase_bias_hardening(
     const double amplitude=b->bias_amplitude_ratio*s->base.cyclic_amplitude;
     const double margin=riva_max(bias-amplitude,0.0);
     const double crossing=riva_max(amplitude/riva_max(bias,1.0e-14)-1.0,0.0);
+    double release=1.0;
+    const double transfer=riva_ib_dense_transfer(p,s);
+    if (transfer>0.) {
+        const double relative=riva_min(bias/b->state_shakedown_bias_reference,1.0);
+        const double mobilized=pow(relative,p->phase_bias_hardening_exponent);
+        release+=transfer*(mobilized-1.);
+    }
     const double phase=p->phase_bias_hardening_intercept*
-        pow(bias,p->phase_bias_hardening_exponent)*exp(-b->bias_crossing_decay*crossing)+
+        pow(bias,p->phase_bias_hardening_exponent)*exp(-b->bias_crossing_decay*crossing*release)+
         b->bias_hardening_scale*pow(margin,b->bias_margin_exponent);
     const double gate=riva_ib_phase_dense_bias_gate(p,s);
     double boost=frozen+gate*(phase-frozen);
@@ -1216,16 +1244,34 @@ RIVA_IB_HD static inline double riva_ib_loose_hardening_multiplier(
          p->loose_shear_early_hardening_multiplier);
 }
 
+// Bounded research variant, fixed calibration for both slope cases.
+RIVA_IB_HD static inline double riva_ib_flow_activation(const riva_ib_state_t *s)
+{
+    // Amount of the maximum 50% elastic reduction that is active.
+    if (!s->base.cyclic_phase_active || s->cyclic_flow_origin<0.) return 0.;
+    const double x=riva_max(0.,s->base.lambda_total-s->cyclic_flow_origin)/0.005;
+    return 2.*x/(1.+2.*x);
+}
+
 RIVA_IB_HD static inline void riva_ib_moduli_for_state(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     const riva_ib_state_t *s,double pressure,double *shear,double *bulk)
 {
     riva_moduli(&p->base,m,pressure,shear,bulk);
-    double sf,hf; riva_ib_cyclic_flow(p,s,pressure,&sf,&hf); (void)hf;
-    *shear=riva_ib_mul_rn(*shear,sf);
+    if (p->variant==ResearchVariant::Bounded) {
+        *shear=riva_ib_mul_rn(*shear,1.-0.5*riva_ib_flow_activation(s));
+    } else {
+        double sf,hf; riva_ib_cyclic_flow(p,s,pressure,&sf,&hf); (void)hf;
+        *shear=riva_ib_mul_rn(*shear,sf);
+    }
     *shear=riva_ib_mul_rn(*shear,riva_ib_shakedown_shear(p,s,pressure));
-    *shear=riva_ib_mul_rn(*shear,
-        riva_ib_branch_compliance_multiplier(p,m,s));
+    const double transfer=riva_ib_dense_transfer(p,s);
+    if (transfer<=0.) {
+        *shear=riva_ib_mul_rn(*shear,riva_ib_branch_compliance_multiplier(p,m,s));
+    } else if (transfer<1.) {
+        const double branch=riva_ib_branch_compliance_multiplier(p,m,s);
+        *shear=riva_ib_mul_rn(*shear,branch+transfer*(1.-branch));
+    }
     if (p->loose_shear_flow_enabled && s->base.cyclic_phase_active) {
         const double gate=riva_ib_loose_gate(p,s);
         if (gate>1.0e-14) {
@@ -1243,6 +1289,75 @@ RIVA_IB_HD static inline void riva_ib_moduli_for_state(
         riva_ib_intermediate_branch_multiplier(p,m,s));
 }
 
+// Directional stiffness for loose biased specimens in the research variants.
+// Both the type-3 predictor and the base backbone use this same update.
+RIVA_IB_HD static inline void riva_ib_directional_moduli(
+    const riva_ib_parameters_t *p, const riva_material_parameters_t *m,
+    const riva_ib_state_t *s, double pressure, tensor_t deps, double *shear, double *bulk)
+{
+    riva_ib_moduli_for_state(p,m,s,pressure,shear,bulk);
+    if (p->variant==ResearchVariant::NoneSelected || !s->base.cyclic_phase_active) return;
+    const tensor_t direction=riva_dev(deps);
+    const double nd=riva_norm(direction);
+    if (nd<=1e-17) return;
+    const tensor_t unit=riva_scale(direction,1./nd);
+    const double bias=riva_ddot(unit,s->base.static_bias_tensor);
+    const double gate=riva_ib_loose_gate(p,s)*riva_smoothstep(fabs(bias)/(0.5*p->branch_compliance_bias_reference));
+    if (gate<=0.) return;
+    double G,K;
+    riva_moduli(&p->base,m,pressure,&G,&K);
+    // Use the geostatic anchor on the first loading and a doubled
+    // excursion from the most recent reversal thereafter.
+    const bool virgin=s->base.amplitude_reversals==0;
+    const tensor_t anchor=virgin?s->base.geostatic_deviator:s->base.last_reversal_deviator;
+    const double excursion=riva_ddot(unit,riva_sub(riva_dev(s->base.stress),anchor));
+    double mb,md,xi;
+    riva_surfaces(&p->base,m,pressure,s->base.void_ratio,&mb,&md,&xi);
+    const double bound=(virgin?1.:2.)*pressure*sqrt(2./3.)*mb;
+    const double distance=1.-riva_clip(excursion/riva_max(bound,1e-12),0.,1.);
+    const double multiplier=riva_max(p->base.state_shakedown_shear_multiplier_minimum,distance*distance);
+    const double trial=virgin?riva_min(*shear,multiplier*G):multiplier*G;
+    *shear+=gate*(trial-*shear);
+}
+
+// Loose sand develops cyclic resistance with accumulated plastic shear.
+RIVA_IB_HD static inline double riva_ib_accumulation_resistance(
+    const riva_ib_parameters_t *p, const riva_material_parameters_t *m,
+    const riva_ib_state_t *s)
+{
+    if (p->variant==ResearchVariant::NoneSelected || !s->base.cyclic_phase_active ||
+        s->base.amplitude_reversals<2) return 1.;
+    const double gate = riva_ib_loose_gate(p,s);
+    if (gate<=0.) return 1.;
+    const double memory = riva_ib_loose_shear_memory(s);
+    const double scale = p->loose_shear_hardening_memory_onset;
+    // Finite capacity is evaluated with protected inputs at every trial.
+    const double t = riva_min(memory/scale,2.2);
+    const double bias=riva_ib_projected_bias(s);
+    if (bias<=1.e-12) return 1.;
+    const double relative=s->base.cyclic_amplitude/bias;
+    const double width=p->loose_stabilization_bias_onset;
+    const double activity=1.-riva_smoothstep((relative-1.)/width);
+    // A diminishing sustained bias relaxes accumulated excess hardening.
+    // The floor limits this relaxation at tangency with zero shear.
+    const double mobilization=riva_smoothstep((relative-1.+0.8*width)/(0.8*width));
+    const double initial_anisotropy=riva_norm(s->base.geostatic_deviator)/riva_max(s->base.pressure_anchor,p->base.p_min);
+    const double mobilized_fraction=riva_clip(initial_anisotropy /
+        (m->M*sqrt(2./3.)),0.,1.);
+    // Fraction of density-dependent cyclic strength retained above the loose limit.
+    const double density_excess=riva_max(riva_ib_initial_density(s)-p->loose_stabilization_density_full,0.);
+    const double density_resistance=1.-exp(-pow(density_excess/p->base.state_shakedown_anchor_width,2.25));
+    const double residual=riva_clip(density_resistance*13.7*pow(mobilized_fraction,4.25), 0., 1.);
+    // Cyclic degradation modifies the growing hardening branch. Once the
+    // hardening memory has passed the parent's saturation strain, retaining a
+    // finite remaining stiffness limits runaway plastic flow at larger strain.
+    const double excess=riva_max(memory/scale-2.2,0.);
+    const double recovery_fraction=1.-exp(-2.0*excess*excess);
+    const double shear_memory=(1.-(1.-residual)*(1.-recovery_fraction)*mobilization)*t*t;
+    const double early=1./p->loose_shear_early_hardening_multiplier;
+    const double resistance=early+shear_memory;
+    return 1.+gate*(resistance-1.)*activity;
+}
 RIVA_IB_HD static inline double riva_ib_hardening_for_state(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     const riva_ib_state_t *s,double pressure)
@@ -1267,7 +1382,20 @@ RIVA_IB_HD static inline double riva_ib_hardening_for_state(
         const double target=1.0+loose_gate*(riva_ib_loose_hardening_multiplier(p,s)-1.0);
         hardening=hardening/riva_max(parent,1.0e-14)*target;
     }
-    return hardening;
+    // The directional compliance belongs to plastic flow in dense sand.
+    const double transfer=riva_ib_dense_transfer(p,s);
+    if (transfer>0.) {
+        hardening*=1.+transfer*(riva_ib_branch_compliance_multiplier(p,m,s)-1.);
+        const double w=transfer*riva_ib_phase_dense_bias_gate(p,s);
+        if (w>0.) {
+            const double bias=riva_max(riva_ib_projected_bias(s),1.e-14);
+            const double excess=riva_max(s->base.cyclic_amplitude/bias-1.,0.);
+            const double memory=riva_ib_phase_accumulation_memory(s);
+            const double retained=exp(-10.*excess);
+            hardening*=exp(riva_min(20.,28.*w*memory*retained));
+        }
+    }
+    return hardening*riva_ib_accumulation_resistance(p,m,s);
 }
 
 RIVA_IB_HD static inline double riva_ib_irreversible_factor(
@@ -1294,6 +1422,7 @@ RIVA_IB_HD static inline int riva_ib_initialize_material(
     state->phase_irreversible_volume=0.0;
     state->phase_reversible_volume=0.0;
     state->phase_potential_anchor=0.0;
+    state->cyclic_flow_origin=-1.0;
     state->phase_accumulation_lambda_anchor=0.0;
     state->phase_accumulation_hardening_state=0.0;
     state->unbiased_phase_direction=riva_zero();
@@ -1312,8 +1441,9 @@ RIVA_IB_HD static inline int riva_ib_initialize_material(
     state->mapping_stress_corrections=0;
     state->mapping_corrector_passes=0;
     state->mapping_monotone_caps=0;
-    state->initial_relative_density_value=riva_initial_relative_density(
-        &p->base,m,&state->base);
+    state->initial_relative_density_value=p->variant==ResearchVariant::NoneSelected?
+        riva_initial_relative_density(&p->base,m,&state->base):riva_clip(
+        (m->e_max-void_ratio)/(m->e_max-m->e_min),0.,1.);
     state->intermediate_low_gate_value=0.0;
     state->intermediate_high_gate_base=0.0;
     return 1;
@@ -1346,6 +1476,11 @@ RIVA_IB_HD static inline int riva_ib_begin_dynamic_phase(
     const double anchor=riva_max(s->base.pressure_anchor,p->base.p_min);
     s->base.static_bias_tensor=riva_ib_div(bias,anchor);
     s->base.static_bias_index=riva_norm(bias)/anchor;
+    // Suppress roundoff in the bias history without changing the stress.
+    if (p->variant!=ResearchVariant::NoneSelected && s->base.static_bias_index<1.e-12) {
+        s->base.static_bias_tensor=riva_zero();
+        s->base.static_bias_index=0.;
+    }
     s->base.cyclic_direction=riva_zero();
     s->base.cyclic_phase_active=1;
     s->base.bias_ratchet_strain=0.0;
@@ -1359,6 +1494,7 @@ RIVA_IB_HD static inline int riva_ib_begin_dynamic_phase(
     s->phase_reversible_volume=0.0;
     s->phase_potential_anchor=p->phase_potential_anchor_fraction*
         riva_ib_signed_phase_potential(p,m,s);
+    s->cyclic_flow_origin=-1.0;
     s->phase_accumulation_lambda_anchor=s->base.lambda_total;
     s->phase_accumulation_hardening_state=0.0;
     s->unbiased_phase_direction=riva_zero();
@@ -1481,7 +1617,7 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_base_backbone(
     const double pressure_floor=riva_cone_pressure_floor(b);
     const double p_t=riva_max(riva_cone_pressure(b,old->base.stress),
                               pressure_floor);
-    double shear,bulk; riva_ib_moduli_for_state(p,m,old,p_t,&shear,&bulk);
+    double shear,bulk; riva_ib_directional_moduli(p,m,old,p_t,deps,&shear,&bulk);
     const double h_eff=riva_ib_hardening_for_state(p,m,old,p_t);
     const double threshold=riva_confining_strain(b,m,pressure_floor,
         old->base.pressure_anchor);
@@ -1771,7 +1907,7 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_mapping_backbone(
     int allow_legacy_reversal)
 {
     const double gate=riva_ib_mapping_gate(p,old);
-    if (gate<=1.0e-14 || !old->base.cyclic_phase_active)
+    if (gate<=riva_ib_mapping_threshold(p) || !old->base.cyclic_phase_active)
         return riva_ib_base_backbone(p,m,old,deps,force_reversal,
                                      allow_legacy_reversal);
     const riva_parameters_t *b=&p->base;
@@ -1869,7 +2005,7 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_mapping_backbone(
         const double normal_flow=riva_max(riva_ddot(normal,flow),0.05);
         const double alpha_normal=riva_ddot(alpha_mid,normal);
         const double h=m->h*pow(riva_max(p_mid,b->p_min)/b->p_ref,-b->q_H);
-        const double hardening=p_mid*h*pow(riva_max(beta,1.0e-12),m->m);
+        const double hardening=p_mid*h*riva_ib_accumulation_resistance(p,m,old)*pow(riva_max(beta,1.0e-12),m->m);
         kinematic=gate*p_mid*riva_ddot(normal,backstress_rate);
         double denominator=2.0*shear*normal_flow+(2.0/3.0)*hardening+
             kinematic-coupling_bulk*(d_ir_mid+d_re_mid)*alpha_normal;
@@ -2025,14 +2161,30 @@ RIVA_IB_HD static inline double riva_ib_ratchet_increment(
         const double parent_capacity=bias<=1.0e-14?0.0:
             b->bias_ratchet_limit*activity*pow(b->bias_ratchet_reference_bias/bias,
                 b->bias_ratchet_bias_exponent);
-        const double loose_capacity=p->loose_shear_ratchet_capacity*activity;
+        double capacityActivity=activity;
+        if (p->variant!=ResearchVariant::NoneSelected) {
+            // Fraction of initial directional bias supported throughout the cycle.
+            // The post-reversal amplitude is measured internally in stress-ratio space.
+            const double margin = old->base.amplitude_reversals>=1 && bias>1.e-14?
+                riva_clip(1.-old->base.cyclic_amplitude/bias,0.,1.):0.;
+            const double activationStrain=p->loose_shear_ratchet_capacity*p->loose_stabilization_bias_onset;
+            const double activated=1.-exp(-riva_ib_loose_shear_memory(old)/activationStrain);
+            const double normalized=margin/(1.+margin/p->loose_stabilization_bias_onset);
+            const double persistent=activated*normalized;
+            // Mobilization of a one-way excursion vanishes as the cycle amplitude
+            // tends to zero. Use the excursion relative to its static bias rather
+            // than applying the parent's confinement-sensitive amplitude gate twice.
+            const double mobilization=bias>1.e-14?riva_clip(old->base.cyclic_amplitude/bias,0.,1.):0.;
+            capacityActivity=activity+24.0*persistent*mobilization;
+        }
+        const double loose_capacity=p->loose_shear_ratchet_capacity*capacityActivity;
         capacity=parent_capacity+loose_gate*(loose_capacity-parent_capacity);
         if (capacity<=1.0e-14 || old->base.bias_ratchet_strain>=capacity) return 0.0;
         const double pressure=riva_cone_pressure(&p->base,old->base.stress);
         const double pr=pow(riva_clip(pressure/riva_max(old->base.pressure_anchor,
             b->p_min),0.0,1.0),p->loose_shear_ratchet_pressure_exponent);
         const double saturation=riva_max(1.0-old->base.bias_ratchet_strain/capacity,0.0);
-        const double loose_rate=p->loose_shear_ratchet_rate*activity*pr*saturation;
+        const double loose_rate=p->loose_shear_ratchet_rate*capacityActivity*pr*saturation;
         const double stress_level=pow(riva_max(old->base.pressure_anchor/
             b->bias_reference_pressure-1.0,0.0),b->bias_ratchet_pressure_exponent);
         const double bias_factor=pow(b->bias_ratchet_reference_bias/
@@ -2148,14 +2300,97 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_mechanical_state(
     return out;
 }
 
+// During partial activation the two local updates start from one committed
+// state and one event decision. Blend their constitutive increments before
+// the host's ratchet and pressure-volume updates. Endpoints retain their
+// original update and arithmetic. The cached gate is fixed for a cyclic phase.
+RIVA_IB_HD static inline double riva_ib_transition(double a,double b,double w)
+{
+    return a+w*(b-a);
+}
+
+RIVA_IB_HD static inline tensor_t riva_ib_transition_tensor(
+    tensor_t a,tensor_t b,double w)
+{
+    return riva_add(a,riva_scale(riva_sub(b,a),w));
+}
+
+RIVA_IB_HD static inline tensor_t riva_ib_transition_direction(
+    tensor_t a,tensor_t b,double w)
+{
+    // Normalization preserves the direction convention of the backbone.
+    // A vanishing resultant has no preferred flow direction.
+    return riva_ib_unit(riva_ib_transition_tensor(a,b,w));
+}
+
+RIVA_IB_HD static inline tensor_t riva_ib_host_stress_ratio_predictor(
+    const riva_ib_parameters_t *,const riva_material_parameters_t *,
+    const riva_ib_state_t *,tensor_t);
+
 RIVA_IB_HD static inline riva_ib_state_t riva_ib_backbone(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     const riva_ib_state_t *old,tensor_t deps,int force_reversal,
     int allow_legacy_reversal)
 {
-    return riva_ib_mapping_gate(p,old)>1.0e-14 && old->base.cyclic_phase_active?
-        riva_ib_mapping_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal):
-        riva_ib_base_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal);
+    const double w=riva_ib_mapping_gate(p,old);
+    if (p->variant==ResearchVariant::NoneSelected)
+        return w>riva_ib_mapping_threshold(p) && old->base.cyclic_phase_active?
+            riva_ib_mapping_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal):
+            riva_ib_base_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal);
+    if (!old->base.cyclic_phase_active || w<=0.0)
+        return riva_ib_base_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal);
+    if (w>=1.0)
+        return riva_ib_mapping_backbone(p,m,old,deps,force_reversal,allow_legacy_reversal);
+
+    if (allow_legacy_reversal && !force_reversal) {
+        const tensor_t trial=riva_ib_host_stress_ratio_predictor(p,m,old,deps);
+        force_reversal=riva_ddot(riva_sub(trial,old->base.alpha0),
+                                 riva_sub(trial,old->base.alpha))<0.0;
+    }
+    riva_ib_state_t state=riva_ib_base_backbone(p,m,old,deps,force_reversal,0);
+    const riva_ib_state_t mapped=riva_ib_mapping_backbone(p,m,old,deps,force_reversal,0);
+    // Both updates use the same reset rule, total volume and void ratio.
+    // Retain these common fields and the reversal/amplitude counters once.
+    riva_state_t &a=state.base;
+    const riva_state_t &b=mapped.base;
+    a.eps_v_irreversible=riva_ib_transition(a.eps_v_irreversible,b.eps_v_irreversible,w);
+    a.eps_v_reversible=riva_ib_transition(a.eps_v_reversible,b.eps_v_reversible,w);
+    a.eps_v_confining=a.eps_v_total-a.eps_v_irreversible-a.eps_v_reversible;
+    int pressure_hit=0;
+    const double pressure=p->base.compatibility_enabled?
+        riva_pressure_from_confining(&p->base,m,a.eps_v_confining,a.pressure_anchor,&pressure_hit):
+        riva_ib_transition(riva_cone_pressure(&p->base,a.stress),
+                           riva_cone_pressure(&p->base,b.stress),w);
+    const tensor_t dev=riva_ib_transition_tensor(riva_dev(a.stress),riva_dev(b.stress),w);
+    a.stress=riva_sub(dev,riva_iso(riva_physical_pressure(&p->base,pressure)));
+    a.alpha=riva_ib_div(dev,pressure);
+    a.n=riva_ib_transition_direction(a.n,b.n,w);
+    a.fabric=riva_ib_transition_tensor(a.fabric,b.fabric,w);
+    a.D_ir=riva_ib_transition(a.D_ir,b.D_ir,w);
+    a.D_re=riva_ib_transition(a.D_re,b.D_re,w);
+    a.D=a.D_ir+a.D_re;
+    a.beta=riva_ib_transition(a.beta,b.beta,w);
+    a.lambda_total=riva_ib_transition(a.lambda_total,b.lambda_total,w);
+    a.ep_eq_since_reversal=riva_ib_transition(a.ep_eq_since_reversal,b.ep_eq_since_reversal,w);
+
+    state.mapping_backstress=riva_ib_transition_tensor(old->mapping_backstress,mapped.mapping_backstress,w);
+    state.mapping_directional_fabric=riva_ib_transition_tensor(old->mapping_directional_fabric,
+                                                              mapped.mapping_directional_fabric,w);
+    // Capacity, modulus ratio, and the denominator contribution are local
+    // algebraic outputs, not accumulated strains or iterative history.
+    state.mapping_capacity=w*mapped.mapping_capacity;
+    state.mapping_kinematic_denominator=w*mapped.mapping_kinematic_denominator;
+    state.mapping_shear_modulus_ratio=riva_ib_transition(1.0,mapped.mapping_shear_modulus_ratio,w);
+    state.mapping_outer_residual=w*mapped.mapping_outer_residual;
+    // Numerical work is integral. Count the actual evaluations, never a
+    // fractional registration of a reversal or an interpolation of counters.
+    a.denominator_floor_hits+=b.denominator_floor_hits-old->base.denominator_floor_hits;
+    a.beta_fallbacks+=b.beta_fallbacks-old->base.beta_fallbacks;
+    a.pressure_floor_hits+=b.pressure_floor_hits-old->base.pressure_floor_hits+pressure_hit;
+    state.mapping_corrector_passes=mapped.mapping_corrector_passes;
+    state.mapping_monotone_caps=mapped.mapping_monotone_caps;
+    state.mapping_stress_corrections=mapped.mapping_stress_corrections;
+    return state;
 }
 
 RIVA_IB_HD static inline riva_ib_state_t riva_ib_forward_euler(
@@ -2176,6 +2411,11 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_forward_euler(
                                      allow_legacy_reversal);
     }
     if (provisional.base.amplitude_reversals>old->base.amplitude_reversals) {
+        // Use the strain at the start of the reversing increment. Work only
+        // on the accepted backbone candidate, so no rejected trial advances it.
+        if (p->variant==ResearchVariant::Bounded && old->base.cyclic_phase_active &&
+            old->cyclic_flow_origin<0.0)
+            provisional.cyclic_flow_origin=old->base.lambda_total;
         const tensor_t excursion=riva_sub(riva_dev(old->base.stress),
             old->base.last_reversal_deviator);
         const double norm=riva_norm(excursion);
@@ -2267,7 +2507,10 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_apply_host_phase_volume(
     ir_increment=riva_ib_mul_rn(
         ir_increment,riva_ib_transformation_zone(p,m,&state));
     ir_increment=riva_ib_mul_rn(ir_increment,contractile);
-    ir_increment=riva_ib_mul_rn(ir_increment,path);
+    // Recoverable strain should not drive irreversible contraction on this branch.
+    const double plastic_path=riva_max(state.base.lambda_total-old->base.lambda_total,0.);
+    const double w=riva_ib_dense_transfer(p,old)*riva_ib_phase_dense_bias_gate(p,old);
+    ir_increment=riva_ib_mul_rn(ir_increment, w > 0.0 ? (1.-w)*path+w*plastic_path : path);
     state.phase_irreversible_volume=riva_ib_add_rn(
         old->phase_irreversible_volume,ir_increment);
     state.base.eps_v_irreversible=riva_ib_add_rn(
@@ -2332,7 +2575,7 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_apply_host_phase_volume(
         state.base.bias_reversible_volume,old->phase_reversible_volume),
         state.phase_reversible_volume);
     riva_ib_rebuild_pressure(p,m,&state);
-    if (riva_ib_mapping_gate(p,old)>1.0e-14) {
+    if (riva_ib_mapping_gate(p,old)>riva_ib_mapping_threshold(p)) {
         const double scale=0.5*(riva_ib_directional_phase_scale(p,old,
             old->mapping_backstress,old->mapping_capacity)+
             riva_ib_directional_phase_scale(p,&state,state.mapping_backstress,
@@ -2348,11 +2591,66 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_apply_host_phase_volume(
     return state;
 }
 
+// Restrict the virtual volumetric contribution when it removes the
+// confinement needed to support the current deviator. The physical
+// volume, mechanical volumetric histories, deviator, and reversal state
+// remain fixed. This is a unilateral constraint on the virtual pressure.
+RIVA_IB_HD static inline riva_ib_state_t riva_ib_constrain_phase_volume(
+    const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
+    const riva_ib_state_t *input)
+{
+    if (!input->base.cyclic_phase_active || input->base.geostatic_admitted ||
+        !p->base.compatibility_enabled) return *input;
+    const double pressure=riva_cone_pressure(&p->base,input->base.stress);
+    const tensor_t dev=riva_dev(input->base.stress);
+    const double norm=riva_norm(dev);
+    double mb,md,xi;
+    riva_surfaces(&p->base,m,pressure,input->base.void_ratio,&mb,&md,&xi);
+    if (norm<=pressure*(sqrt(2.0/3.0)*mb+p->mapping_outer_tolerance))
+        return *input;
+    // Recover the purely mechanical pressure by removing virtual reversible
+    // bias volume, and the host phase contribution to irreversible volume.
+    // Their signed difference is the part of eps_v_confining supplied by
+    // these mechanisms. A negative or zero net contribution increases p.
+    const double reversible=input->base.bias_reversible_volume;
+    const double irreversible=input->phase_irreversible_volume;
+    const double volume=reversible-irreversible;
+    if (volume<=0.0) return *input;
+    int hit=0;
+    const double mechanical=riva_pressure_from_confining(&p->base,m,
+        input->base.eps_v_confining-volume,input->base.pressure_anchor,&hit);
+    if (mechanical<=pressure) return *input;
+    riva_surfaces(&p->base,m,mechanical,input->base.void_ratio,&mb,&md,&xi);
+    double required=mechanical;
+    if (norm<mechanical*sqrt(2.0/3.0)*mb) {
+        // Bracket the smallest supporting pressure between the calculated
+        // trial and mechanical upper endpoint; retain the feasible side.
+        double lo=pressure,hi=mechanical;
+        for (int i=0;i<42;i++) {
+            const double mid=0.5*(lo+hi);
+            riva_surfaces(&p->base,m,mid,input->base.void_ratio,&mb,&md,&xi);
+            if (mid*sqrt(2.0/3.0)*mb<norm) lo=mid; else hi=mid;
+        }
+        required=hi;
+    }
+    const double ec=riva_confining_strain(&p->base,m,required,input->base.pressure_anchor);
+    const double retained=riva_clip(1.0-(input->base.eps_v_confining-ec)/volume,0.0,1.0);
+    riva_ib_state_t s=*input;
+    // Compensate through the *reversible* virtual volume only. Permanent
+    // accumulated contraction must never decrease during this projection.
+    const double compensation=(retained-1.0)*volume;
+    s.phase_reversible_volume+=compensation;
+    s.base.bias_reversible_volume+=compensation;
+    riva_ib_rebuild_pressure(p,m,&s);
+    return s;
+}
+
 RIVA_IB_HD static inline riva_ib_state_t riva_ib_host_outer_correction(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     const riva_ib_state_t *input)
 {
-    if (riva_ib_mapping_gate(p,input)<=1.0e-14) return *input;
+    const double weight=riva_ib_mapping_gate(p,input);
+    if (weight<=riva_ib_mapping_threshold(p)) return *input;
     riva_ib_state_t s=*input; int correction_count=0;
     for (int pass=0;pass<2;pass++) {
         tensor_t dev=riva_dev(s.base.stress);
@@ -2396,6 +2694,25 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_host_outer_correction(
         &mb,&md,&xi); (void)md; (void)xi;
     s.mapping_outer_residual=riva_max(riva_norm(riva_dev(s.base.stress))/pressure-
         sqrt(2.0/3.0)*mb,0.0);
+    if (p->variant!=ResearchVariant::NoneSelected && weight<1.0) {
+        // At zero mapping weight the base host applies no additional
+        // projection. Scale the outer plastic correction and its memories
+        // together; preserve the pressure already rebuilt by the host.
+        if (correction_count) {
+            s.base.stress=riva_ib_transition_tensor(input->base.stress,s.base.stress,weight);
+            s.base.alpha=riva_ib_div(riva_dev(s.base.stress),pressure);
+            s.base.lambda_total=riva_ib_transition(input->base.lambda_total,s.base.lambda_total,weight);
+            s.base.ep_eq_since_reversal=riva_ib_transition(input->base.ep_eq_since_reversal,
+                                                           s.base.ep_eq_since_reversal,weight);
+            s.base.beta=riva_ib_transition(input->base.beta,s.base.beta,weight);
+            s.base.n=riva_ib_transition_direction(input->base.n,s.base.n,weight);
+            s.mapping_backstress=riva_ib_transition_tensor(input->mapping_backstress,s.mapping_backstress,weight);
+            s.mapping_directional_fabric=riva_ib_transition_tensor(input->mapping_directional_fabric,
+                                                                  s.mapping_directional_fabric,weight);
+        }
+        s.mapping_outer_residual=riva_max(riva_norm(riva_dev(s.base.stress))/pressure-
+            sqrt(2.0/3.0)*mb,0.0);
+    }
     return s;
 }
 
@@ -2408,13 +2725,20 @@ RIVA_IB_HD static inline tensor_t riva_ib_host_stress_ratio_predictor(
     const double floor=riva_cone_pressure_floor(b);
     const double pressure=riva_max(riva_cone_pressure(b,s->base.stress),floor);
     double shear,bulk;
-    if (s->base.cyclic_phase_active && riva_ib_mapping_gate(p,s)>1.0e-14) {
+    const double weight=riva_ib_mapping_gate(p,s);
+    if (s->base.cyclic_phase_active && weight>riva_ib_mapping_threshold(p)) {
         riva_moduli(b,m,pressure,&shear,&bulk);
         double mb,md,xi;
         riva_surfaces(b,m,pressure,s->base.void_ratio,&mb,&md,&xi);
         const double capacity=riva_ib_mapping_capacity(p,s,mb);
         shear*=riva_ib_mapping_shear_ratio(p,s->mapping_backstress,capacity);
-    } else riva_ib_moduli_for_state(p,m,s,pressure,&shear,&bulk);
+        if (p->variant!=ResearchVariant::NoneSelected && weight<1.0) {
+            double base_shear,base_bulk;
+            riva_ib_directional_moduli(p,m,s,pressure,deps,&base_shear,&base_bulk);
+            shear=riva_ib_transition(base_shear,shear,weight);
+            bulk=riva_ib_transition(base_bulk,bulk,weight);
+        }
+    } else riva_ib_directional_moduli(p,m,s,pressure,deps,&shear,&bulk);
     const double dv=riva_trace(deps);
     double trial_pressure;
     if (b->compatibility_enabled) { int hit=0;
@@ -2432,13 +2756,29 @@ RIVA_IB_HD static inline int riva_ib_host_stress_ratio_reversal(
 {
     if (!s->base.cyclic_phase_active || riva_ddot(deps,deps)==0.0) return 0;
     // Research eligibility guard, evaluated once from the committed input
-    // state. Zero leaves the literal rule (including tiny increments) intact.
+    // state. The research branch-direction check is independent of this threshold.
     if (reversal_guard>0.0) {
         if (riva_norm(deps)<=p->base.reversal_strain_deadband) return 0;
         const double excursion=riva_norm(riva_sub(riva_dev(s->base.stress),
             s->base.last_reversal_deviator));
-        if (excursion<reversal_guard*
-            riva_max(s->base.pressure_anchor,p->base.p_min)) return 0;
+        double threshold=reversal_guard;
+        if (p->variant!=ResearchVariant::NoneSelected) {
+            const double previous_range=2.*s->base.cyclic_amplitude;
+            threshold=riva_max(threshold,riva_ib_loose_gate(p,s)*0.2*previous_range);
+        }
+        if (excursion < threshold * riva_max(s->base.pressure_anchor,p->base.p_min))
+            return 0;
+    }
+    if (p->variant!=ResearchVariant::NoneSelected) {
+        // The existing six host-direction slots store accumulated branch strain.
+        // They reset only on an accepted material reversal and on cyclic activation.
+        const tensor_t branch=s->base.last_host_deviatoric_strain_direction;
+        const tensor_t increment=riva_dev(deps);
+        const double bn=riva_norm(branch), in=riva_norm(increment);
+        if (in<=p->base.reversal_strain_deadband) return 0;
+        if (bn>p->base.reversal_strain_deadband &&
+            riva_ddot(branch,increment)/(bn*in)>p->base.reversal_direction_cosine)
+            return 0;
     }
     // Use the same mechanical predictor state as the first backbone call.
     // This conversion removes reversible bias pressure without evolving history.
@@ -2454,7 +2794,8 @@ RIVA_IB_HD static inline int riva_ib_host_stress_ratio_reversal(
  * reversal_type: 1 earlier strain rule, 2 accumulated branch reference,
  * 3 host-increment UMAT stress-ratio rule. Types 2 and 3 are research modes.
  * reversal_guard: optional nonnegative type-3 eligibility threshold; zero
- * preserves the literal rule. No guard decision is latched across trials. */
+ * disables only this threshold. The opt-in variants retain their branch
+ * check. No guard decision is latched across trials. */
 RIVA_IB_HD static inline int riva_ib_update_material_reversal_ex(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     tensor_t deps,int32_t nsub,riva_ib_state_t *state,tensor_t *stress_new,
@@ -2463,6 +2804,7 @@ RIVA_IB_HD static inline int riva_ib_update_material_reversal_ex(
 {
     if (!p || !m || !state || !state->base.initialized || nsub<1 ||
         reversal_type<1 || reversal_type>3 ||
+        (p->variant!=ResearchVariant::NoneSelected && reversal_type!=3) ||
         !isfinite(reversal_guard) || reversal_guard<0.0 ||
         (reversal_guard>0.0 && reversal_type!=3) ||
         !riva_material_parameters_valid(&p->base,m) || !riva_finite_tensor(deps))
@@ -2473,8 +2815,8 @@ RIVA_IB_HD static inline int riva_ib_update_material_reversal_ex(
     const int objective=reversal_type==3 ? !state->base.cyclic_phase_active :
         p->base.objective_reversal_enabled;
     int valid=0;
-    const tensor_t direction=objective?riva_ib_host_direction(&p->base,deps,&valid):
-        riva_zero();
+    const bool track_branch=objective || (host_ratio && p->variant!=ResearchVariant::NoneSelected);
+    const tensor_t direction=track_branch?riva_ib_host_direction(&p->base,deps,&valid):riva_zero();
     const int reversal=host_ratio?
         (reversal_override<0?riva_ib_host_stress_ratio_reversal(p,m,state,deps,reversal_guard):
             (reversal_override!=0)):objective?
@@ -2492,7 +2834,7 @@ RIVA_IB_HD static inline int riva_ib_update_material_reversal_ex(
         current=riva_ib_forward_euler(p,m,&current,sub,
             (objective || host_ratio) && reversal && i==0,
             !(objective || host_ratio),phase_active);
-    if (objective && valid) {
+    if (track_branch && valid) {
         if (reversal_type!=1) {
             // Research successor: retain the loading branch reference when
             // consecutive increment directions rotate gradually. These six
@@ -2516,7 +2858,9 @@ RIVA_IB_HD static inline int riva_ib_update_material_reversal_ex(
         riva_norm(current.base.cyclic_direction)>1.0e-14)
         current.unbiased_phase_direction=riva_ib_unit(current.base.cyclic_direction);
     current.loose_shear_hardening_state=riva_ib_loose_target_hardening(p,&current);
-    if (riva_ib_mapping_gate(p,&current)>1.0e-14) {
+    if (p->variant!=ResearchVariant::NoneSelected)
+        current=riva_ib_constrain_phase_volume(p,m,&current);
+    if (riva_ib_mapping_gate(p,&current)>riva_ib_mapping_threshold(p)) {
         current=riva_ib_host_outer_correction(p,m,&current);
         current.loose_shear_hardening_state=riva_ib_loose_target_hardening(p,&current);
     }

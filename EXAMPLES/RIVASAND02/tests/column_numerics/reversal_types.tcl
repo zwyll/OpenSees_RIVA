@@ -86,6 +86,16 @@ proc history {name options expected speculative {path rotating}} {
 
 # Reject invalid, missing, duplicate-conflicting and incompatible selections.
 foreach {name options} {
+    RIVASAND02 {-researchVariant consistent}
+    RIVASAND02 {-reversalType 2 -researchVariant bounded}
+    RIVASAND02BranchReversalResearch {-researchVariant bounded}
+    RIVASAND02 {-reversalType 3 -researchVariant}
+    RIVASAND02 {-reversalType 3 -researchVariant unknown}
+    RIVASAND02 {-reversalType 3 -researchVariant bounded -researchVariant consistent}
+    RIVASAND02 {-reversalType 3 -researchVariant consistent -reversalLatch}
+    RIVASAND02 {-reversalType 3 -TanType 2}
+    RIVASAND02 {-reversalType 3 -TanType 3}
+    RIVASAND02 {-reversalType 3 -researchVariant bounded -TanType 4}
     RIVASAND02 {-reversalType 0}
     RIVASAND02 {-reversalType 4}
     RIVASAND02 {-reversalType -1}
@@ -180,5 +190,41 @@ if {[eleResponse 1 reversalGuard]!=0.0001 || [eleResponse 2 reversalGuard]!=0} {
 }
 specimen RIVASAND02 {-reversalType 1 -reversalLatch} 1
 if {[eleResponse 1 reversalLatch]!=1} {error "Type 1 lost latch support"}
-puts "REVERSAL_TYPES_COMPLETE: parser, copies, defaults, alias, rollback, trial independence, eligibility guard, research restrictions"
+if {[eleResponse 1 researchVariant]!=0} {error "Unexpected default research variant"}
+
+# Prescribe identical strains with and without rejected iterations. The bounded
+# flow history is separate from the legacy state vector, so check it explicitly.
+set flags {-reversalType 3 -reversalGuard 0.0001}
+set original [history RIVASAND02 $flags 3 0 cyclic]
+if {[eleResponse 1 researchVariant]!=0} {error "Guard alone selected a research variant"}
+foreach {variant code} {consistent 1 bounded 2} {
+    set options [concat $flags [list -researchVariant $variant]]
+    set response($variant) [history RIVASAND02 $options 3 0 cyclic]
+    if {$response($variant) eq $original} {error "$variant did not change the cyclic response"}
+    if {$variant eq "bounded"} {
+        set flow [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]]
+        lassign $flow path activation
+        if {!($path>0 && $activation>0 && $activation<1)} {error "Invalid cyclic flow $flow"}
+    }
+    foreach tangent {0 1 2 3} {
+        set args [concat [list -TanType $tangent -researchVariant $variant] $options]
+        if {[history RIVASAND02 $args 3 1 cyclic] ne $response($variant)} {
+            error "$variant stress or history changed with tangent or speculative trials"
+        }
+        if {[eleResponse 1 researchVariant]!=$code || [eleResponse 1 TanType]!=$tangent} {
+            error "Material copy lost research variant or tangent selection"
+        }
+        if {$variant eq "bounded" &&
+            [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]] ne $flow} {
+            error "Speculative trials changed cyclic flow"
+        }
+    }
+    reset
+    if {[eleResponse 1 researchVariant]!=$code} {error "Reset lost research variant"}
+    if {$variant eq "bounded" && ([eleResponse 1 flowPath]!=0 || [eleResponse 1 flowActivation]!=0)} {
+        error "Reset retained cyclic flow"
+    }
+}
+if {$response(consistent) eq $response(bounded)} {error "Cyclic path did not distinguish variants"}
+puts "REVERSAL_TYPES_COMPLETE: variants, parser, copies, defaults, alias, rollback, trial independence, eligibility guard, research restrictions"
 wipe

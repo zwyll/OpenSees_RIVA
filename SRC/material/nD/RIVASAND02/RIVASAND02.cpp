@@ -51,9 +51,9 @@ createRIVASAND02Material(bool branchReversalResearch)
         opserr << "Want: nDMaterial RIVASAND02 tag Dr G0 M kd h m zeta "
                << "eMax eMin Q R nG <-rho value> <-nSub value> "
                << "<-stressScale value> <-pMin value> "
-               << "<-tangentPMin value> <-TanType 0|1> <-pResidual value> "
+               << "<-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> "
                << "<-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> "
-               << "<-reversalGuard value> "
+               << "<-reversalGuard value> <-researchVariant consistent|bounded> "
                << "<-BiasVolume 0|1|2> <-stage 0|1|2> "
                << "<-initialStress sxx syy szz sxy syz sxz>" << endln;
         return 0;
@@ -86,6 +86,7 @@ createRIVASAND02Material(bool branchReversalResearch)
     bool reversalTypeSpecified = false;
     double reversalGuard = 0.0;
     bool reversalGuardSpecified = false;
+    ResearchVariant variant = ResearchVariant::NoneSelected;
     bool reversalLatch = false;
     int biasVolumeMode = -1; // Unspecified; use mode 0 after parsing.
     int fixedSubsteps = 1;
@@ -141,9 +142,9 @@ createRIVASAND02Material(bool branchReversalResearch)
             int requested = -1;
             count = 1;
             if (OPS_GetIntInput(&count, &requested) < 0 ||
-                (requested != 0 && requested != 1) ||
+                requested < 0 || requested > 3 ||
                 (tangentTypeSpecified && requested != tangentType)) {
-                opserr << "WARNING RIVASAND02 -TanType requires 0 or 1; "
+                opserr << "WARNING RIVASAND02 -TanType requires 0, 1, 2 or 3; "
                        << "conflicting duplicate values are not allowed" << endln;
                 return 0;
             }
@@ -161,6 +162,22 @@ createRIVASAND02Material(bool branchReversalResearch)
             }
             reversalType = requested;
             reversalTypeSpecified = true;
+        } else if (std::strcmp(option, "-researchVariant") == 0) {
+            const char *value = OPS_GetNumRemainingInputArgs() ? OPS_GetString() : nullptr;
+            ResearchVariant requested;
+            if (value && std::strcmp(value, "consistent") == 0)
+                requested = ResearchVariant::Consistent;
+            else if (value && std::strcmp(value, "bounded") == 0)
+                requested = ResearchVariant::Bounded;
+            else {
+                opserr << "RIVASAND02 -researchVariant requires consistent or bounded" << endln;
+                return 0;
+            }
+            if (variant != ResearchVariant::NoneSelected && variant != requested) {
+                opserr << "RIVASAND02 conflicting -researchVariant values" << endln;
+                return 0;
+            }
+            variant = requested;
         } else if (std::strcmp(option, "-reversalGuard") == 0) {
             double requested = 0.0;
             count = 1;
@@ -243,6 +260,14 @@ createRIVASAND02Material(bool branchReversalResearch)
                << endln;
         return 0;
     }
+    if (variant != ResearchVariant::NoneSelected && reversalType != 3) {
+        opserr << "RIVASAND02 -researchVariant requires -reversalType 3" << endln;
+        return 0;
+    }
+    if (tangentType >= 2 && variant == ResearchVariant::NoneSelected) {
+        opserr << "RIVASAND02 directional tangents require -researchVariant" << endln;
+        return 0;
+    }
     if (reversalType != 1 && reversalLatch) {
         opserr << "RIVASAND02 -reversalType " << reversalType
                << " requires reversal latch disabled" << endln;
@@ -265,7 +290,7 @@ createRIVASAND02Material(bool branchReversalResearch)
         values[5], values[6], values[7], values[8], values[9], values[10], values[11],
         rho, fixedSubsteps, stressScale, pMin, tangentPressureFloor,
         residualPressure, geostaticAdmission, stage, initialStress,
-        branchReversalResearch, reversalType, reversalGuard);
+        branchReversalResearch, reversalType, reversalGuard, variant);
     if (material == 0 || !material->isValid()) {
         opserr << "WARNING invalid RIVASAND02 material with tag "
                << tag << endln;
@@ -297,7 +322,8 @@ RIVASAND02::RIVASAND02(
     double rho, int fixedSubsteps, double stressScale, double pMin,
     double tangentPressureFloor, double residualPressure,
     bool geostaticAdmission, int initialStage, const Vector &initialStress,
-    bool branchReversalResearch, int reversalType, double reversalGuard)
+    bool branchReversalResearch, int reversalType, double reversalGuard,
+    ResearchVariant variant)
     : NDMaterial(tag, branchReversalResearch ?
           ND_TAG_RIVASAND02BranchReversalResearch : ND_TAG_RIVASAND02),
       mDr(Dr), mG0(G0), mRho(rho), mStressScale(stressScale),
@@ -317,6 +343,7 @@ RIVASAND02::RIVASAND02(
     mInitialStress.Zero();
     if (initialStress.Size() == 6) mInitialStress = initialStress;
     setReferenceParameters();
+    mParameters.variant = variant;
     if (pMin > 0.0) mParameters.base.p_min = pMin;
     mParameters.base.p_residual = residualPressure;
     mTangentPressureFloor = tangentPressureFloor > 0.0 ?
@@ -326,6 +353,9 @@ RIVASAND02::RIVASAND02(
     setMaterialParameters(G0, M, kd, h, m, zeta, eMax, eMin, Q, R, nG);
 
     if (mReversalType < 1 || mReversalType > 3 ||
+        (variant != ResearchVariant::NoneSelected &&
+         (mReversalType != 3 || (variant != ResearchVariant::Consistent &&
+                                 variant != ResearchVariant::Bounded))) ||
         !std::isfinite(mReversalGuard) || mReversalGuard < 0.0 ||
         (mReversalGuard > 0.0 && mReversalType != 3) ||
         (mBranchReversalResearch && mReversalType != 2) ||
@@ -543,6 +573,8 @@ RIVASAND02::buildContinuumTangent(double result[6][6]) const
     double beta=s.base.beta, dilatancy=s.base.D, kinematic=0.0;
     tensor_t normal=s.base.n,flow=s.base.n;
     const double gate=riva_ib_mapping_gate(&mParameters,&s);
+    if (mParameters.variant != ResearchVariant::NoneSelected && gate > 0.0 && gate < 1.0)
+        return false;
     if (gate>1.e-14 && s.base.cyclic_phase_active) {
         riva_moduli(&b,&mMaterial,pressure,&shear,&bulk);
         const double capacity=riva_ib_mapping_capacity(&mParameters,&s,mb);
@@ -592,8 +624,29 @@ RIVASAND02::updateTrialTangent(void)
         const double pressure = riva_max(
             riva_cone_pressure(&mParameters.base, mTrialState.base.stress),
             mTangentPressureFloor);
-        riva_ib_moduli_for_state(&mParameters, &mMaterial, &mTrialState,
-                                 pressure, &shear, &bulk);
+        if (mTangentType>=2 && mTrialState.base.cyclic_phase_active) {
+            // Positive isotropic quasi-Newton operator. Use the secant
+            // direction of this trial increment, as in the stress update.
+            // Keep bulk unchanged and retain the configured pressure floor.
+            const Vector increment=mTrialStrain-mCommittedStrain;
+            tensor_t trialIncrement=strainIncrementToTensor(increment);
+            if (mTangentType==3 && riva_norm(riva_dev(trialIncrement))<=1.e-17)
+                trialIncrement=mCommittedState.base.last_host_deviatoric_strain_direction;
+            riva_ib_directional_moduli(&mParameters,&mMaterial,&mTrialState,pressure,
+                trialIncrement,&shear,&bulk);
+            const double g=riva_ib_mapping_gate(&mParameters,&mTrialState);
+            if (g>0.) {
+                double G,K,mb,md,xi;
+                riva_moduli(&mParameters.base,&mMaterial,pressure,&G,&K);
+                riva_surfaces(&mParameters.base,&mMaterial,pressure,
+                    mTrialState.base.void_ratio,&mb,&md,&xi);
+                const double capacity=riva_ib_mapping_capacity(&mParameters,&mTrialState,mb);
+                G*=riva_ib_mapping_shear_ratio(&mParameters,mTrialState.mapping_backstress,capacity);
+                shear=g>=1.0?G:riva_ib_transition(shear,G,g);
+            }
+        } else {
+            riva_ib_moduli_for_state(&mParameters,&mMaterial,&mTrialState,pressure,&shear,&bulk);
+        }
         // A rejected global Newton trial can drive auxiliary state variables
         // far outside the committed neighborhood even when the kernel later
         // reverts. Keep the fallback elastic operator finite and positive.
@@ -625,10 +678,11 @@ int
 RIVASAND02::setTangentType(int type)
 {
     mCanReuseTrial = false;
-    if (type != 0 && type != 1) return -1;
+    if (type < 0 || type > 3 ||
+        (type >= 2 && mParameters.variant == ResearchVariant::NoneSelected)) return -1;
     if (type == mTangentType) return 0;
     mTangentType = type;
-    if (type == 0) mTrialPlasticLoading = mCommittedPlasticLoading = false;
+    if (type != 1) mTrialPlasticLoading = mCommittedPlasticLoading = false;
     updateTrialTangent();
     return 0;
 }
@@ -694,7 +748,8 @@ RIVASAND02::setTrialStrain(const Vector &strain)
         mTrialState = mCommittedState;
         mTrialStress = mCommittedStress;
         mTrialStrain = mCommittedStrain;
-        if (mTangentType == 1) updateTrialTangent();
+        if (mTangentType != 0 || mParameters.variant != ResearchVariant::NoneSelected)
+            updateTrialTangent();
         return -1;
     }
     if (mReversalLatch && !mLatchValid && information.accepted_substeps > 0) {
@@ -1104,6 +1159,16 @@ RIVASAND02::getStateVector(void)
 const Vector &
 RIVASAND02::getScalarResponse(int responseID)
 {
+    if (responseID == 25) {
+        mScalarOutput(0)=static_cast<int>(mParameters.variant);
+        return mScalarOutput;
+    }
+    if (responseID == 23 || responseID == 24) {
+        mScalarOutput(0)=responseID == 23 ? riva_ib_flow_activation(&mTrialState) :
+            (mTrialState.cyclic_flow_origin < 0.0 ? 0.0 :
+             mTrialState.base.lambda_total - mTrialState.cyclic_flow_origin);
+        return mScalarOutput;
+    }
     if (responseID == 22) { mScalarOutput(0)=mReversalGuard; return mScalarOutput; }
     if (responseID == 21) { mScalarOutput(0)=mReversalType; return mScalarOutput; }
     if (responseID == 18) { mScalarOutput(0)=mTangentType; return mScalarOutput; }
@@ -1151,6 +1216,14 @@ Response *
 RIVASAND02::setResponse(const char **argv, int argc, OPS_Stream &output)
 {
     if (argc < 1) return 0;
+    if (std::strcmp(argv[0], "researchVariant") == 0)
+        return new MaterialResponse(this, 25, getScalarResponse(25));
+    if (mParameters.variant == ResearchVariant::Bounded) {
+        if (std::strcmp(argv[0], "flowActivation") == 0)
+            return new MaterialResponse(this, 23, getScalarResponse(23));
+        if (std::strcmp(argv[0], "flowPath") == 0)
+            return new MaterialResponse(this, 24, getScalarResponse(24));
+    }
     if (std::strcmp(argv[0], "reversalGuard") == 0)
         return new MaterialResponse(this, 22, getScalarResponse(22));
     if (std::strcmp(argv[0], "reversalType") == 0)
@@ -1204,7 +1277,9 @@ RIVASAND02::setResponse(const char **argv, int argc, OPS_Stream &output)
 int
 RIVASAND02::getResponse(int responseID, Information &materialInfo)
 {
-    if (responseID == 18 || responseID == 19 || responseID == 21 || responseID == 22)
+    if (responseID == 18 || responseID == 19 || responseID == 21 || responseID == 22 ||
+        responseID == 25 || ((responseID == 23 || responseID == 24) &&
+                             mParameters.variant == ResearchVariant::Bounded))
         return materialInfo.setVector(getScalarResponse(responseID));
     if (responseID == 20) return materialInfo.setMatrix(getTangent());
     if (responseID == 1) return materialInfo.setVector(getStress());
@@ -1279,6 +1354,9 @@ RIVASAND02::Print(OPS_Stream &output, int flag)
            << " eMax=" << mMaterial.e_max << " eMin=" << mMaterial.e_min
            << " Q=" << mMaterial.Q << " R=" << mMaterial.R
            << " nG=" << mMaterial.n_G << endln;
+    if (mParameters.variant != ResearchVariant::NoneSelected)
+        output << "  researchVariant=" << (mParameters.variant == ResearchVariant::Bounded ?
+                                            "bounded" : "consistent") << endln;
     output << "  stage=" << mStage << " nSub=" << mFixedSubsteps
            << " stressScale=" << mStressScale
            << " pMin=" << mParameters.base.p_min

@@ -44,9 +44,9 @@ it is intentionally incompatible with revision-3 restart files.
 nDMaterial RIVASAND02 tag Dr G0 M kd h m zeta \
     eMax eMin Q R nG \
     <-rho value> <-nSub integer> <-stressScale value> \
-    <-pMin value> <-tangentPMin value> <-TanType 0|1> <-pResidual value> \
+    <-pMin value> <-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> \
     <-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> \
-    <-reversalGuard value> \
+    <-reversalGuard value> <-researchVariant consistent|bounded> \
     <-BiasVolume 0|1|2> \
     <-stage 0|1|2> \
     <-initialStress sxx syy szz sxy syz sxz>
@@ -82,10 +82,9 @@ substeps per host strain increment.
 All three make one decision before constitutive substepping and apply any
 reversal reset in the first substep. With the latch disabled, each Newton
 trial recomputes that decision from the committed material state. This does
-not freeze the decision across Newton iterations. Type 3 preserves the
-tested host-increment variant's strain-based initialization until cyclic
-activation, followed by its literal UMAT-type rule unless the separate
-research eligibility guard below is explicitly enabled.
+not freeze the decision across Newton iterations. Without `-researchVariant`,
+type 3 uses strain-based initialization until cyclic activation, followed
+by the literal UMAT-type rule unless the eligibility guard is enabled.
 
 Existing `RIVASAND02` inputs retain type 1. The older
 `RIVASAND02BranchReversalResearch` command retains type 2 and accepts only
@@ -121,6 +120,45 @@ switching in tested cases but does not establish full-duration convergence,
 mesh/timestep independence or a better experimental fit. See
 [guard usage and validation](REVERSAL_GUARD_VALIDATION.md).
 
+### Optional type-3 research variants
+
+Omitting `-researchVariant` preserves the existing material response, including
+for guarded type 3. The examples below give the reversal and integration
+options used in each analysis. Set other inputs such as density, initial
+stress and bias volume separately. The variant selector leaves the guard,
+tangent and substep count under user control.
+
+| Analysis | Options |
+|---|---|
+| Cyclic direct simple shear (CDSS) | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 3 -nSub 20` |
+| Explicit free-field column | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 0 -nSub 1` |
+| LEAP sloping ground | `-reversalType 3 -reversalGuard 0.0001 -researchVariant bounded -TanType 0 -nSub 4` |
+
+Both variants use the initial void ratio to establish relative density and
+revise cyclic loading under static shear bias. Both check the loading branch
+even with a zero excursion guard. A positive guard also allows the preceding
+cycle to raise the minimum excursion in loose sand. The `bounded` variant
+additionally limits cyclic shear stiffness degradation as plastic strain
+accumulates after the first cyclic reversal.
+
+The selection is per material and requires explicit `-reversalType 3`.
+Start from fresh initialization. Both variants reject `-reversalLatch` and
+checkpoint or channel transfer. Check mesh and timestep sensitivity for
+each application, especially permanent displacement in sloping ground.
+
+Query `researchVariant` like `reversalType`. It returns 0 when omitted,
+1 for `consistent` and 2 for `bounded`. The 139-value `state` response keeps
+its existing layout. For `bounded`, record `flowPath` and `flowActivation`
+separately to track the accumulated plastic path and the active fraction
+of the limiting stiffness reduction.
+
+### Tangent options
+
+Only the two research variants accept `-TanType 2` and `-TanType 3`.
+Both use a directional tangent during cyclic loading. Type 3 also uses
+the committed branch direction when the trial deviatoric increment is
+negligible. The tangent selection is independent of the reversal rule.
+
 `-TanType 0` (default) preserves the elastic tangent. `-TanType 1` selects
 the safeguarded continuum elastoplastic backbone tangent, including the
 mapping/backstress branch. It does not change stress integration or any
@@ -132,6 +170,8 @@ committed tangent-activity flag survive copying/restart in adapter revision
 the preceding G0-aware adapter-revision-1 checkpoints as elastic mode 0.
 See [usage and safeguards](../RIVASand/RIVASand_USER_GUIDE.md#tangent-and-convergence-considerations)
 and [validation](../RIVASand/CONTINUUM_TANGENT_VALIDATION.md).
+
+### Bias volume and reversal latch
 
 `-BiasVolume` is a dimensionless integer selector for the three existing
 biased-volume behaviors. Omitting it is exactly equivalent to `-BiasVolume 0`.

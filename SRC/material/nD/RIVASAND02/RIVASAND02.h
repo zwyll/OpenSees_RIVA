@@ -28,7 +28,9 @@ public:
                   bool geostaticAdmission, int initialStage,
                   const Vector &initialStress,
                   bool branchReversalResearch = false,
-                  int reversalType = 0, double reversalGuard = 0.0);
+                  int reversalType = 0, double reversalGuard = 0.0,
+                  riva_ib_native::ResearchVariant variant =
+                      riva_ib_native::ResearchVariant::NoneSelected);
     RIVASAND02(bool branchReversalResearch = false);
     virtual ~RIVASAND02();
 
