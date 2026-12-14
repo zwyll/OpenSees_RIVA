@@ -58,7 +58,7 @@ nDMaterial RIVASAND02 tag Dr G0 M kd h m zeta \
     <-rho value> <-nSub integer> <-stressScale value> \
     <-pMin value> <-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> \
     <-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> \
-    <-reversalGuard value> <-researchVariant none|consistent|bounded> \
+    <-reversalGuard value> <-researchVariant none|consistent|bounded|transition> \
     <-BiasVolume 0|1|2> \
     <-stage 0|1|2> \
     <-initialStress sxx syy szz sxy syz sxz>
@@ -134,10 +134,11 @@ mesh/timestep independence or a better experimental fit. See
 ### Type-3 variants
 
 `bounded` is the default. `consistent` selects the alternative cyclic stiffness
-law. Both default to `-TanType 3`. `none` restores the earlier type-3 material
+law. These two choices and `transition` default to `-TanType 3`.
+`none` restores the earlier type-3 material
 and defaults to `-TanType 0`. The following application examples all use
-the four default settings above. Specify density, initialization, pressure
-and bias-volume options separately.
+the substep counts shown below. Specify the variant, density, initialization,
+pressure and bias-volume options for the application.
 
 | Analysis | Material substeps |
 |---|---|
@@ -152,21 +153,38 @@ cycle to raise the minimum excursion in loose sand. The `bounded` variant
 additionally limits cyclic shear stiffness degradation as plastic strain
 accumulates after the first cyclic reversal.
 
-Both variants require reversal type 3, which may be implicit.
-Start from fresh initialization. Both variants reject `-reversalLatch` and
+Use `-researchVariant transition` for the experimental cyclic volume update.
+It retains the bounded stiffness response and changes cyclic contraction,
+dilation recovery and reloading. The selector applies to one material at a time.
+It requires no environment variables. An explicit example for Ottawa F65 is
+
+```tcl
+nDMaterial RIVASAND02 1 0.662963 483.48301127222084 1.25 1.125 92 0.945 0.025 \
+    0.78 0.51 10 1.5 0.65 -stage 0 -nSub 20 -researchVariant transition \
+    -reversalType 3 -reversalGuard 0.0001 -TanType 3
+```
+
+The example uses a single-element CDSS fit. Apply the loading stages and
+boundary conditions of the relevant test. Recheck pressure buildup and
+strain accumulation for each application. The CDSS fit does not establish
+transfer to a field profile. To reproduce earlier `bounded` runs, keep
+`-researchVariant bounded` or omit the selector with reversal type 3.
+
+All three research variants require reversal type 3, which may be implicit.
+Start from fresh initialization. They reject `-reversalLatch` and
 checkpoint or channel transfer. Check mesh and timestep sensitivity for
 each application, especially permanent displacement in sloping ground.
 
 Query `researchVariant` like `reversalType`. It returns 0 for `none`,
-1 for `consistent` and 2 for `bounded`. The 139-value `state` response keeps
-its existing layout. For `bounded`, record `flowPath` and `flowActivation`
+1 for `consistent`, 2 for `bounded` and 3 for `transition`. The 139-value `state` response keeps
+its existing layout. For `bounded` and `transition`, record `flowPath` and `flowActivation`
 separately to track the accumulated plastic path and the active fraction
 of the limiting stiffness reduction.
 
 ### Tangent options
 
-Only `bounded` and `consistent` accept `-TanType 2` and `-TanType 3`.
-Both use a directional tangent during cyclic loading. Type 3 also uses
+Only `bounded`, `consistent` and `transition` accept `-TanType 2` and `-TanType 3`.
+These options use a directional tangent during cyclic loading. Type 3 also uses
 the committed branch direction when the trial deviatoric increment is
 negligible. An explicit tangent choice does not select a reversal rule.
 

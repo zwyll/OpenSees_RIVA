@@ -75,7 +75,7 @@ createRIVASAND02Material(bool branchReversalResearch)
                << "<-stressScale value> <-pMin value> "
                << "<-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> "
                << "<-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> "
-               << "<-reversalGuard value> <-researchVariant none|consistent|bounded> "
+               << "<-reversalGuard value> <-researchVariant none|consistent|bounded|transition> "
                << "<-BiasVolume 0|1|2> <-stage 0|1|2> "
                << "<-initialStress sxx syy szz sxy syz sxz>" << endln;
         return 0;
@@ -190,8 +190,10 @@ createRIVASAND02Material(bool branchReversalResearch)
                 requested = ResearchVariant::Consistent;
             else if (value && std::strcmp(value, "bounded") == 0)
                 requested = ResearchVariant::Bounded;
+            else if (value && std::strcmp(value, "transition") == 0)
+                requested = ResearchVariant::Transition;
             else {
-                opserr << "RIVASAND02 -researchVariant requires none, consistent or bounded" << endln;
+                opserr << "RIVASAND02 -researchVariant requires none, consistent, bounded or transition" << endln;
                 return 0;
             }
             if (variant && *variant != requested) {
@@ -281,12 +283,12 @@ createRIVASAND02Material(bool branchReversalResearch)
         return 0;
     }
     if (variant && *variant != ResearchVariant::NoneSelected && reversalType != 3) {
-        opserr << "RIVASAND02 consistent and bounded require -reversalType 3" << endln;
+        opserr << "RIVASAND02 consistent, bounded and transition require -reversalType 3" << endln;
         return 0;
     }
     if (tangentType && *tangentType >= 2 &&
         variant.value_or(defaultVariant(reversalType)) == ResearchVariant::NoneSelected) {
-        opserr << "RIVASAND02 directional tangents require the bounded or consistent variant" << endln;
+        opserr << "RIVASAND02 directional tangents require a type-3 research variant" << endln;
         return 0;
     }
     if (reversalType != 1 && reversalLatch) {
@@ -374,7 +376,7 @@ RIVASAND02::RIVASAND02(
     if (mReversalType < 1 || mReversalType > 3 ||
         (mParameters.variant != ResearchVariant::NoneSelected &&
          (mReversalType != 3 || (mParameters.variant != ResearchVariant::Consistent &&
-                                 mParameters.variant != ResearchVariant::Bounded))) ||
+                                 !riva_ib_bounded_flow(mParameters.variant)))) ||
         !std::isfinite(mReversalGuard) || mReversalGuard < 0.0 ||
         (mReversalGuard > 0.0 && mReversalType != 3) ||
         (mBranchReversalResearch && mReversalType != 2) ||
@@ -613,7 +615,8 @@ RIVASAND02::buildContinuumTangent(double result[6][6]) const
         const tensor_t fabric=riva_add(s.base.fabric,riva_scale(
             s.mapping_directional_fabric,gate*mParameters.mapping_fabric_dilatancy_weight));
         double dir,dre;
-        riva_ib_dilatancy(&b,&mMaterial,s.base.alpha,flow,beta,fabric,pressure,
+        riva_ib_dilatancy(riva_ib_transition_active(&mParameters,&s),
+            &b,&mMaterial,s.base.alpha,flow,beta,fabric,pressure,
             s.base.void_ratio,s.base.eps_v_irreversible,s.base.eps_v_reversible,&dir,&dre);
         dir*=riva_ib_irreversible_factor(&mParameters,&s)*
             riva_ib_directional_phase_scale(&mParameters,&s,s.mapping_backstress,capacity);
@@ -1244,7 +1247,7 @@ RIVASAND02::setResponse(const char **argv, int argc, OPS_Stream &output)
     if (argc < 1) return 0;
     if (std::strcmp(argv[0], "researchVariant") == 0)
         return new MaterialResponse(this, 25, getScalarResponse(25));
-    if (mParameters.variant == ResearchVariant::Bounded) {
+    if (riva_ib_bounded_flow(mParameters.variant)) {
         if (std::strcmp(argv[0], "flowActivation") == 0)
             return new MaterialResponse(this, 23, getScalarResponse(23));
         if (std::strcmp(argv[0], "flowPath") == 0)
@@ -1305,7 +1308,7 @@ RIVASAND02::getResponse(int responseID, Information &materialInfo)
 {
     if (responseID == 18 || responseID == 19 || responseID == 21 || responseID == 22 ||
         responseID == 25 || ((responseID == 23 || responseID == 24) &&
-                             mParameters.variant == ResearchVariant::Bounded))
+                             riva_ib_bounded_flow(mParameters.variant)))
         return materialInfo.setVector(getScalarResponse(responseID));
     if (responseID == 20) return materialInfo.setMatrix(getTangent());
     if (responseID == 1) return materialInfo.setVector(getStress());
@@ -1381,8 +1384,8 @@ RIVASAND02::Print(OPS_Stream &output, int flag)
            << " Q=" << mMaterial.Q << " R=" << mMaterial.R
            << " nG=" << mMaterial.n_G << endln;
     if (mParameters.variant != ResearchVariant::NoneSelected)
-        output << "  researchVariant=" << (mParameters.variant == ResearchVariant::Bounded ?
-                                            "bounded" : "consistent") << endln;
+        output << "  researchVariant=" << (mParameters.variant == ResearchVariant::Transition ?
+            "transition" : (mParameters.variant == ResearchVariant::Bounded ? "bounded" : "consistent")) << endln;
     output << "  stage=" << mStage << " nSub=" << mFixedSubsteps
            << " stressScale=" << mStressScale
            << " pMin=" << mParameters.base.p_min

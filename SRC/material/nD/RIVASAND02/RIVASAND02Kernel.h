@@ -35,7 +35,12 @@
 
 namespace riva_ib_native {
 
-enum class ResearchVariant : int32_t { NoneSelected = 0, Consistent = 1, Bounded = 2 };
+enum class ResearchVariant : int32_t { NoneSelected = 0, Consistent = 1, Bounded = 2, Transition = 3 };
+
+RIVA_IB_HD static inline bool riva_ib_bounded_flow(ResearchVariant variant)
+{
+    return variant==ResearchVariant::Bounded || variant==ResearchVariant::Transition;
+}
 
 typedef struct riva_ib_parameters_t {
     riva_parameters_t base;
@@ -236,8 +241,10 @@ typedef struct riva_ib_state_t {
      * It is deliberately not updated inside constitutive substeps, so every
      * Newton trial from one committed state sees the same activation. */
     double field_bias_mean_activity;
-    // Bounded variant only. Negative until the first reversal after cyclic activation.
+    // Bounded flow variants only. Negative until the first reversal after cyclic activation.
     double cyclic_flow_origin;
+    // Additional trial history for Transition only. Never serialized by type 1.
+    double branch_low, branch_gap;
 } riva_ib_state_t;
 
 /* The Python oracle uses NumPy's component-wise tensor division.  Keep that
@@ -1258,7 +1265,7 @@ RIVA_IB_HD static inline void riva_ib_moduli_for_state(
     const riva_ib_state_t *s,double pressure,double *shear,double *bulk)
 {
     riva_moduli(&p->base,m,pressure,shear,bulk);
-    if (p->variant==ResearchVariant::Bounded) {
+    if (riva_ib_bounded_flow(p->variant)) {
         *shear=riva_ib_mul_rn(*shear,1.-0.5*riva_ib_flow_activation(s));
     } else {
         double sf,hf; riva_ib_cyclic_flow(p,s,pressure,&sf,&hf); (void)hf;
@@ -1423,6 +1430,7 @@ RIVA_IB_HD static inline int riva_ib_initialize_material(
     state->phase_reversible_volume=0.0;
     state->phase_potential_anchor=0.0;
     state->cyclic_flow_origin=-1.0;
+    state->branch_low=state->branch_gap=0.0;
     state->phase_accumulation_lambda_anchor=0.0;
     state->phase_accumulation_hardening_state=0.0;
     state->unbiased_phase_direction=riva_zero();
@@ -1495,6 +1503,7 @@ RIVA_IB_HD static inline int riva_ib_begin_dynamic_phase(
     s->phase_potential_anchor=p->phase_potential_anchor_fraction*
         riva_ib_signed_phase_potential(p,m,s);
     s->cyclic_flow_origin=-1.0;
+    s->branch_low=s->branch_gap=0.0;
     s->phase_accumulation_lambda_anchor=s->base.lambda_total;
     s->phase_accumulation_hardening_state=0.0;
     s->unbiased_phase_direction=riva_zero();
@@ -1520,7 +1529,15 @@ RIVA_IB_HD static inline int riva_ib_begin_dynamic_phase(
     return 1;
 }
 
+RIVA_IB_HD static inline bool riva_ib_transition_active(
+    const riva_ib_parameters_t *p,const riva_ib_state_t *s)
+{
+    return p->variant==ResearchVariant::Transition &&
+        s->base.cyclic_phase_active && !s->base.geostatic_admitted;
+}
+
 RIVA_IB_HD static inline void riva_ib_dilatancy(
+    bool transition,
     const riva_parameters_t *p,const riva_material_parameters_t *m,
     tensor_t alpha,tensor_t normal,double beta,tensor_t fabric,
     double pressure,double void_ratio,double eps_v_ir,double eps_v_re,
@@ -1561,6 +1578,11 @@ RIVA_IB_HD static inline void riva_ib_dilatancy(
             *D_re=riva_min(riva_ib_mul_rn(
                                p->reversible_release_rate,eps_v_re),
                            riva_max(eta_d,1.0e-12));
+    }
+    if (transition && eta>0.0 && eta<=eta_d) {
+        const double scale=1.0-riva_smoothstep(eta/riva_max(eta_d,1.e-12));
+        if (*D_re>0.0) *D_re*=scale;
+        if (*D_ir>0.0) *D_ir*=scale;
     }
 }
 
@@ -1718,7 +1740,9 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_base_backbone(
     const double mapped_norm=riva_norm(mapped);
     const tensor_t normal=mapped_norm>1.0e-12?
         riva_ib_div(mapped,mapped_norm):riva_zero();
-    double D_ir,D_re; riva_ib_dilatancy(b,m,alpha,normal,beta,fabric,pressure,
+    double D_ir,D_re;
+    riva_ib_dilatancy(riva_ib_transition_active(p,old),
+        b,m,alpha,normal,beta,fabric,pressure,
         void_ratio,eps_ir,eps_re,&D_ir,&D_re);
     D_ir=riva_ib_mul_rn(D_ir,riva_ib_irreversible_factor(p,old));
 
@@ -1991,7 +2015,8 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_mapping_backbone(
                                   &old->base.static_bias_tensor);
         const tensor_t dil_fabric=riva_add(old->base.fabric,
             riva_scale(fabric_mid,gate*p->mapping_fabric_dilatancy_weight));
-        riva_ib_dilatancy(b,m,alpha_mid,flow,beta,dil_fabric,p_mid,void_mid,
+        riva_ib_dilatancy(riva_ib_transition_active(p,old),
+            b,m,alpha_mid,flow,beta,dil_fabric,p_mid,void_mid,
             old->base.eps_v_irreversible,old->base.eps_v_reversible,
             &d_ir_mid,&d_re_mid);
         d_ir_mid*=riva_ib_irreversible_factor(p,old);
@@ -2098,7 +2123,9 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_mapping_backbone(
         &old->base.static_bias_tensor);
     const tensor_t dil_fabric_end=riva_add(old->base.fabric,
         riva_scale(fabric_end,gate*p->mapping_fabric_dilatancy_weight));
-    double d_ir_end,d_re_end; riva_ib_dilatancy(b,m,alpha,flow_end,beta_end,
+    double d_ir_end,d_re_end;
+    riva_ib_dilatancy(riva_ib_transition_active(p,old),
+        b,m,alpha,flow_end,beta_end,
         dil_fabric_end,pressure,void_ratio,eps_ir,eps_re,&d_ir_end,&d_re_end);
     d_ir_end*=riva_ib_irreversible_factor(p,old);
     d_ir_end*=riva_ib_directional_phase_scale(p,old,backstress_end,capacity);
@@ -2393,6 +2420,53 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_backbone(
     return state;
 }
 
+RIVA_IB_HD static inline double riva_ib_recovery_weight(
+    const riva_ib_parameters_t *p,const riva_ib_state_t *s)
+{
+    if (!riva_ib_transition_active(p,s)) return 0.0;
+    const double bias=s->base.static_bias_index;
+    const double ref=p->branch_compliance_bias_reference;
+    return riva_smoothstep(bias/(0.125*ref))*
+        (1.0-riva_smoothstep((bias-0.25*ref)/(0.25*ref)))*
+        (1.0-riva_ib_unbiased_gate(p,s))*(1.0-riva_ib_loose_gate(p,s));
+}
+
+RIVA_IB_HD static inline double riva_ib_recovery_ramp(
+    const riva_ib_parameters_t *p,const riva_ib_state_t *s)
+{
+    const double x=s->base.ep_eq_since_reversal/
+        (p->phase_reversible_relaxation_strain*p->phase_intermediate_relaxation_ratio);
+    return -expm1(-riva_max(x,0.0));
+}
+
+// Update the selected candidate only. A discarded trial cannot advance the
+// volume history. Keep the phase contribution separate from backbone dilation.
+RIVA_IB_HD static inline void riva_ib_branch_recovery(
+    const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
+    const riva_ib_state_t *old,riva_ib_state_t *s)
+{
+    const double threshold=riva_confining_strain(&p->base,m,
+        riva_cone_pressure_floor(&p->base),s->base.pressure_anchor);
+    const double prior=old->base.eps_v_reversible-old->phase_reversible_volume;
+    const double stored=s->base.eps_v_reversible-s->phase_reversible_volume;
+    const bool restart=s->base.reversals!=old->base.reversals;
+    s->branch_low=riva_min(stored,restart?prior:old->branch_low);
+    const double initial_gap=riva_max(old->base.eps_v_confining-threshold,0.0);
+    const double gap=riva_max(s->base.physical_eps_v_total-
+        s->base.eps_v_irreversible-stored-threshold,0.0);
+    s->branch_gap=riva_max(gap,restart?initial_gap:old->branch_gap);
+
+    const double weight=riva_ib_recovery_weight(p,s);
+    if (weight<=0.0 || s->base.D_re>=0.0) return;
+    const double anchor=s->base.pressure_anchor;
+    const double capacity=riva_max(1.e-8,riva_confining_strain(&p->base,m,
+        riva_max(p->base.p_residual,0.05*anchor),anchor));
+    const double required=s->base.physical_eps_v_total-s->base.eps_v_irreversible-threshold;
+    const double reserve=riva_max(s->branch_low,riva_max(0.0,required));
+    const double ratio=riva_max(0.0,stored-reserve)/(0.5*capacity+s->branch_gap);
+    s->base.D_re*=1.0-weight*(1.0-1.0/(1.0+ratio*ratio));
+}
+
 RIVA_IB_HD static inline riva_ib_state_t riva_ib_forward_euler(
     const riva_ib_parameters_t *p,const riva_material_parameters_t *m,
     const riva_ib_state_t *old,tensor_t deps,int force_reversal,
@@ -2413,7 +2487,7 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_forward_euler(
     if (provisional.base.amplitude_reversals>old->base.amplitude_reversals) {
         // Use the strain at the start of the reversing increment. Work only
         // on the accepted backbone candidate, so no rejected trial advances it.
-        if (p->variant==ResearchVariant::Bounded && old->base.cyclic_phase_active &&
+        if (riva_ib_bounded_flow(p->variant) && old->base.cyclic_phase_active &&
             old->cyclic_flow_origin<0.0)
             provisional.cyclic_flow_origin=old->base.lambda_total;
         const tensor_t excursion=riva_sub(riva_dev(old->base.stress),
@@ -2447,6 +2521,8 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_forward_euler(
     state.base.void_ratio=old->base.void_ratio+
         (1.0+old->base.void_ratio)*physical_deps_v;
     state.base.D_re*=riva_bias_reversible_factor(&p->base,&state.base);
+    if (inside_substeps && riva_ib_transition_active(p,&state))
+        riva_ib_branch_recovery(p,m,old,&state);
     state.base.D=state.base.D_ir+state.base.D_re;
     return state;
 }
@@ -2490,10 +2566,19 @@ RIVA_IB_HD static inline riva_ib_state_t riva_ib_apply_host_phase_volume(
         p->phase_pressure_exponent);
     const double activity=riva_ib_mul_rn(
         0.5,riva_ib_add_rn(old_activity,new_activity));
-    const double old_wave=riva_ib_phase_activity(p,old,p->phase_wave_bias_exponent,
+    double old_wave=riva_ib_phase_activity(p,old,p->phase_wave_bias_exponent,
         p->phase_wave_pressure_exponent);
-    const double new_wave=riva_ib_phase_activity(p,&state,p->phase_wave_bias_exponent,
+    double new_wave=riva_ib_phase_activity(p,&state,p->phase_wave_bias_exponent,
         p->phase_wave_pressure_exponent);
+    const double recovery=riva_ib_recovery_weight(p,old);
+    if (recovery>0.0) {
+        const double taper=riva_smoothstep(old->base.static_bias_index/
+            (0.5*p->branch_compliance_bias_reference));
+        old_wave*=1.0-recovery*(1.0-riva_ib_recovery_ramp(p,old));
+        new_wave*=1.0-recovery*(1.0-riva_ib_recovery_ramp(p,&state));
+        old_wave*=1.0-recovery*(1.0-taper);
+        new_wave*=1.0-recovery*(1.0-taper);
+    }
     const double old_mean=riva_ib_phase_activity(p,old,p->phase_mean_bias_exponent,
         p->phase_mean_pressure_exponent);
     const double new_mean=riva_ib_phase_activity(p,&state,p->phase_mean_bias_exponent,

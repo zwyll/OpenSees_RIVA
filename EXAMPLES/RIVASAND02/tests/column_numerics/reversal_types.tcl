@@ -34,7 +34,7 @@ proc trial {gx gy ez} {
 }
 
 proc history {name options expected speculative {path rotating}} {
-    specimen $name $options $expected
+    specimen $name $options $expected [expr {$path eq "biased" ? 5. : 0.}]
     set result {}
     set previous {0 0 0}
     for {set i 1} {$i<=256} {incr i} {
@@ -91,6 +91,9 @@ foreach {name options} {
     RIVASAND02 {-researchVariant consistent -researchVariant none}
     RIVASAND02 {-reversalLatch}
     RIVASAND02 {-reversalType 2 -researchVariant bounded}
+    RIVASAND02 {-reversalType 2 -researchVariant transition}
+    RIVASAND02 {-researchVariant transition -researchVariant bounded}
+    RIVASAND02 {-researchVariant transition -reversalLatch}
     RIVASAND02BranchReversalResearch {-researchVariant bounded}
     RIVASAND02 {-reversalType 3 -researchVariant}
     RIVASAND02 {-reversalType 3 -researchVariant unknown}
@@ -139,6 +142,7 @@ foreach {options mode variant guard tangent} {
     {}                                      3 2 0.0001 3
     {-reversalType 3}                       3 2 0.0001 3
     {-researchVariant bounded}              3 2 0.0001 3
+    {-researchVariant transition}           3 3 0.0001 3
     {-researchVariant consistent}           3 1 0.0001 3
     {-reversalGuard 0}                      3 2 0      3
     {-TanType 0}                            3 2 0.0001 0
@@ -238,11 +242,11 @@ if {[eleResponse 1 researchVariant]!=0} {error "Unexpected default research vari
 set flags {-reversalType 3 -reversalGuard 0.0001}
 set original [history RIVASAND02 [concat $flags {-researchVariant none}] 3 0 cyclic]
 if {[eleResponse 1 researchVariant]!=0} {error "Explicit none selected a research variant"}
-foreach {variant code} {consistent 1 bounded 2} {
+foreach {variant code} {consistent 1 bounded 2 transition 3} {
     set options [concat $flags [list -researchVariant $variant]]
     set response($variant) [history RIVASAND02 $options 3 0 cyclic]
     if {$response($variant) eq $original} {error "$variant did not change the cyclic response"}
-    if {$variant eq "bounded"} {
+    if {$variant in {bounded transition}} {
         set flow [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]]
         lassign $flow path activation
         if {!($path>0 && $activation>0 && $activation<1)} {error "Invalid cyclic flow $flow"}
@@ -255,23 +259,24 @@ foreach {variant code} {consistent 1 bounded 2} {
         if {[eleResponse 1 researchVariant]!=$code || [eleResponse 1 TanType]!=$tangent} {
             error "Material copy lost research variant or tangent selection"
         }
-        if {$variant eq "bounded" &&
+        if {$variant in {bounded transition} &&
             [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]] ne $flow} {
             error "Speculative trials changed cyclic flow"
         }
     }
     reset
     if {[eleResponse 1 researchVariant]!=$code} {error "Reset lost research variant"}
-    if {$variant eq "bounded" && ([eleResponse 1 flowPath]!=0 || [eleResponse 1 flowActivation]!=0)} {
+    if {$variant in {bounded transition} && ([eleResponse 1 flowPath]!=0 || [eleResponse 1 flowActivation]!=0)} {
         error "Reset retained cyclic flow"
     }
 }
+if {$response(transition) eq $response(bounded)} {error "Cyclic response ignored transition"}
 if {$response(consistent) eq $response(bounded)} {error "Cyclic path did not distinguish variants"}
 # Check repeated evaluations where the directional tangent actually differs
 # from the elastic tangent. The isotropic specimen above has zero static bias.
 set savedRow $row
 lset row 0 0.45
-foreach variant {consistent bounded} {
+foreach variant {consistent bounded transition} {
     set options [list -reversalType 3 -reversalGuard 0.0001 -researchVariant $variant]
     foreach tangent {0 3} {
         specimen RIVASAND02 [concat $options [list -TanType $tangent]] 3 12
@@ -300,6 +305,17 @@ foreach variant {consistent bounded} {
         error "$variant biased path must change tangent only"
     }
 }
+
+# A biased specimen exercises the additional history during unloading.
 set row $savedRow
+lset row 0 0.663
+set args {-researchVariant transition -reversalType 3 -TanType 3}
+set base [history RIVASAND02 $args 3 0 biased]
+if {[history RIVASAND02 $args 3 1 biased] ne $base} {
+    error "Transition history changed after a rejected biased trial"
+}
+set row $savedRow
+database File "$output/unsupported_transition_checkpoint"
+if {![catch {save 1}]} {error "Transition checkpoint unexpectedly succeeded"}
 puts "REVERSAL_TYPES_COMPLETE: variants, parser, copies, defaults, alias, rollback, trial independence, eligibility guard, research restrictions"
 wipe
