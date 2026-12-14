@@ -86,15 +86,21 @@ proc history {name options expected speculative {path rotating}} {
 
 # Reject invalid, missing, duplicate-conflicting and incompatible selections.
 foreach {name options} {
-    RIVASAND02 {-researchVariant consistent}
+    RIVASAND02 {-reversalType 1 -researchVariant consistent}
+    RIVASAND02 {-researchVariant none -researchVariant bounded}
+    RIVASAND02 {-researchVariant consistent -researchVariant none}
+    RIVASAND02 {-reversalLatch}
     RIVASAND02 {-reversalType 2 -researchVariant bounded}
     RIVASAND02BranchReversalResearch {-researchVariant bounded}
     RIVASAND02 {-reversalType 3 -researchVariant}
     RIVASAND02 {-reversalType 3 -researchVariant unknown}
     RIVASAND02 {-reversalType 3 -researchVariant bounded -researchVariant consistent}
     RIVASAND02 {-reversalType 3 -researchVariant consistent -reversalLatch}
-    RIVASAND02 {-reversalType 3 -TanType 2}
-    RIVASAND02 {-reversalType 3 -TanType 3}
+    RIVASAND02 {-reversalType 1 -TanType 2}
+    RIVASAND02 {-reversalType 2 -TanType 3}
+    RIVASAND02 {-researchVariant none -TanType 3}
+    RIVASAND02 {-TanType 2 -researchVariant none}
+    RIVASAND02 {-TanType 3 -TanType 0}
     RIVASAND02 {-reversalType 3 -researchVariant bounded -TanType 4}
     RIVASAND02 {-reversalType 0}
     RIVASAND02 {-reversalType 4}
@@ -110,7 +116,7 @@ foreach {name options} {
     RIVASAND02 {-reversalLatch -reversalType 3}
     RIVASAND02BranchReversalResearch {-reversalType 1}
     RIVASAND02BranchReversalResearch {-reversalType 3}
-    RIVASAND02 {-reversalGuard 0.0001}
+    RIVASAND02 {-reversalType 1 -reversalGuard 0.0001}
     RIVASAND02 {-reversalType 2 -reversalGuard 0.0001}
     RIVASAND02BranchReversalResearch {-reversalGuard 0.0001}
     RIVASAND02 {-reversalType 3 -reversalGuard -1}
@@ -128,8 +134,43 @@ foreach {name options} {
     }
 }
 
+# Inspect element copies after creation and reset, including partial overrides.
+foreach {options mode variant guard tangent} {
+    {}                                      3 2 0.0001 3
+    {-reversalType 3}                       3 2 0.0001 3
+    {-researchVariant bounded}              3 2 0.0001 3
+    {-researchVariant consistent}           3 1 0.0001 3
+    {-reversalGuard 0}                      3 2 0      3
+    {-TanType 0}                            3 2 0.0001 0
+    {-TanType 1 -reversalGuard 0.002}       3 2 0.002  1
+    {-TanType 2}                            3 2 0.0001 2
+    {-researchVariant none}                 3 0 0.0001 0
+    {-reversalType 1}                       1 0 0      0
+    {-reversalType 2}                       2 0 0      0
+    {-TanType 1 -reversalType 2}            2 0 0      1
+} {
+    specimen RIVASAND02 $options $mode
+    foreach restart {0 1} {
+        if {$restart} {reset}
+        foreach {name value} [list reversalType $mode researchVariant $variant reversalGuard $guard TanType $tangent] {
+            if {[eleResponse 1 $name] != $value} {error "$options lost $name=$value"}
+        }
+    }
+}
+set defaults {-researchVariant bounded -reversalType 3 -reversalGuard 0.0001 -TanType 3}
+foreach path {rotating cyclic} {
+    set reference [history RIVASAND02 $defaults 3 0 $path]
+    set referenceStiffness [columnProbe matrix 1 tangent]
+    set flow [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]]
+    if {[history RIVASAND02 {} 3 1 $path] ne $reference ||
+        [columnProbe matrix 1 tangent] ne $referenceStiffness ||
+        [list [eleResponse 1 flowPath] [eleResponse 1 flowActivation]] ne $flow} {
+        error "Default material changed on $path relative to explicit bounded options"
+    }
+}
+# Compare the three original reversal laws without bounded history or a guard.
 foreach mode {1 2 3} {
-    set options [list -reversalType $mode -reversalType $mode]
+    set options [list -reversalType $mode -reversalType $mode -researchVariant none -reversalGuard 0]
     set baseline($mode) [history RIVASAND02 $options $mode 0]
     foreach tangent {0 1} {
         if {[history RIVASAND02 [concat $options [list -TanType $tangent]] $mode 1] ne $baseline($mode)} {
@@ -141,7 +182,7 @@ foreach mode {1 2 3} {
         if {![catch {save 1}]} {error "Research type $mode checkpoint unexpectedly succeeded"}
     }
 }
-if {[history RIVASAND02 {} 1 0] ne $baseline(1)} {error "Default type 1 changed"}
+if {[history RIVASAND02 {-reversalType 1} 1 0] ne $baseline(1)} {error "Explicit type 1 changed"}
 if {[history RIVASAND02BranchReversalResearch {} 2 0] ne $baseline(2)} {error "Default alias type 2 changed"}
 if {[history RIVASAND02BranchReversalResearch {-reversalType 2} 2 0] ne $baseline(2)} {
     error "Explicit alias type 2 differs"
@@ -151,13 +192,13 @@ if {$baseline(1) eq $baseline(2) || $baseline(2) eq $baseline(3) || $baseline(1)
 }
 
 foreach mode {1 2 3} {
-    if {[history RIVASAND02 [list -reversalType $mode -reversalGuard 0] $mode 0] ne $baseline($mode)} {
+    if {[history RIVASAND02 [list -reversalType $mode -reversalGuard 0 -researchVariant none] $mode 0] ne $baseline($mode)} {
         error "Explicit zero guard changed type $mode"
     }
 }
-set literalCyclic [history RIVASAND02 {-reversalType 3} 3 0 cyclic]
+set literalCyclic [history RIVASAND02 {-reversalType 3 -researchVariant none -reversalGuard 0} 3 0 cyclic]
 foreach guard {0.0001 1.0} {
-    set options [list -reversalGuard $guard -reversalType 3 -reversalGuard $guard]
+    set options [list -reversalGuard $guard -reversalType 3 -reversalGuard $guard -researchVariant none]
     set guarded [history RIVASAND02 $options 3 0 cyclic]
     if {[eleResponse 1 reversalGuard] != $guard} {error "Copy lost guard setting"}
     foreach tangent {0 1} {
@@ -171,8 +212,8 @@ foreach guard {0.0001 1.0} {
 if {$guarded eq $literalCyclic} {error "Large synthetic guard did not affect events"}
 
 # Distinct guard settings must coexist within one Domain (no global switch).
-specimen RIVASAND02 {-reversalType 3 -reversalGuard 0.0001} 3
-nDMaterial RIVASAND02 2 {*}$row -stage 1 -initialStress -100 -100 -100 0 0 0 -nSub 16 -BiasVolume 1 -reversalType 3
+specimen RIVASAND02 {} 3
+nDMaterial RIVASAND02 2 {*}$row -stage 1 -initialStress -100 -100 -100 0 0 0 -nSub 16 -BiasVolume 1 -reversalType 3 -reversalGuard 0
 element SSPbrickUP 2 1 2 3 4 5 6 7 8 2 550000 1 1e-5 1e-5 1e-5 0.6 2.381e-6 0 0 0
 columnProbe update
 columnProbe commit
@@ -195,8 +236,8 @@ if {[eleResponse 1 researchVariant]!=0} {error "Unexpected default research vari
 # Prescribe identical strains with and without rejected iterations. The bounded
 # flow history is separate from the legacy state vector, so check it explicitly.
 set flags {-reversalType 3 -reversalGuard 0.0001}
-set original [history RIVASAND02 $flags 3 0 cyclic]
-if {[eleResponse 1 researchVariant]!=0} {error "Guard alone selected a research variant"}
+set original [history RIVASAND02 [concat $flags {-researchVariant none}] 3 0 cyclic]
+if {[eleResponse 1 researchVariant]!=0} {error "Explicit none selected a research variant"}
 foreach {variant code} {consistent 1 bounded 2} {
     set options [concat $flags [list -researchVariant $variant]]
     set response($variant) [history RIVASAND02 $options 3 0 cyclic]

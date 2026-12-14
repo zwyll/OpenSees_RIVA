@@ -25,6 +25,28 @@ namespace {
 const int RIVASerializedSize = 183;
 const int RIVAAdapterRevision = 2; // tangent selector/activity in configuration bits
 
+// Resolve dependent defaults after parsing. Explicit zero and "none" are
+// meaningful overrides. The branch-reference alias always uses type 2.
+int defaultReversalType(bool branchReversalResearch)
+{
+    return branchReversalResearch ? 2 : 3;
+}
+
+ResearchVariant defaultVariant(int reversalType)
+{
+    return reversalType == 3 ? ResearchVariant::Bounded : ResearchVariant::NoneSelected;
+}
+
+double defaultGuard(int reversalType)
+{
+    return reversalType == 3 ? 0.0001 : 0.0;
+}
+
+int defaultTangent(ResearchVariant variant)
+{
+    return variant == ResearchVariant::NoneSelected ? 0 : 3;
+}
+
 enum RIVAAdapterConfigurationFlag {
     RIVAGeostaticAdmissionFlag = 1,
     RIVAReversalLatchFlag = 2,
@@ -53,7 +75,7 @@ createRIVASAND02Material(bool branchReversalResearch)
                << "<-stressScale value> <-pMin value> "
                << "<-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> "
                << "<-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> "
-               << "<-reversalGuard value> <-researchVariant consistent|bounded> "
+               << "<-reversalGuard value> <-researchVariant none|consistent|bounded> "
                << "<-BiasVolume 0|1|2> <-stage 0|1|2> "
                << "<-initialStress sxx syy szz sxy syz sxz>" << endln;
         return 0;
@@ -80,13 +102,11 @@ createRIVASAND02Material(bool branchReversalResearch)
     double tangentPressureFloor = -1.0;
     double residualPressure = 0.0;
     bool geostaticAdmission = false;
-    int tangentType = 0;
-    bool tangentTypeSpecified = false;
-    int reversalType = branchReversalResearch ? 2 : 1;
+    std::optional<int> tangentType;
+    int reversalType = defaultReversalType(branchReversalResearch);
     bool reversalTypeSpecified = false;
-    double reversalGuard = 0.0;
-    bool reversalGuardSpecified = false;
-    ResearchVariant variant = ResearchVariant::NoneSelected;
+    std::optional<double> reversalGuard;
+    std::optional<ResearchVariant> variant;
     bool reversalLatch = false;
     int biasVolumeMode = -1; // Unspecified; use mode 0 after parsing.
     int fixedSubsteps = 1;
@@ -143,13 +163,12 @@ createRIVASAND02Material(bool branchReversalResearch)
             count = 1;
             if (OPS_GetIntInput(&count, &requested) < 0 ||
                 requested < 0 || requested > 3 ||
-                (tangentTypeSpecified && requested != tangentType)) {
+                (tangentType && requested != *tangentType)) {
                 opserr << "WARNING RIVASAND02 -TanType requires 0, 1, 2 or 3; "
                        << "conflicting duplicate values are not allowed" << endln;
                 return 0;
             }
             tangentType = requested;
-            tangentTypeSpecified = true;
         } else if (std::strcmp(option, "-reversalType") == 0) {
             int requested = 0;
             count = 1;
@@ -165,15 +184,17 @@ createRIVASAND02Material(bool branchReversalResearch)
         } else if (std::strcmp(option, "-researchVariant") == 0) {
             const char *value = OPS_GetNumRemainingInputArgs() ? OPS_GetString() : nullptr;
             ResearchVariant requested;
-            if (value && std::strcmp(value, "consistent") == 0)
+            if (value && std::strcmp(value, "none") == 0)
+                requested = ResearchVariant::NoneSelected;
+            else if (value && std::strcmp(value, "consistent") == 0)
                 requested = ResearchVariant::Consistent;
             else if (value && std::strcmp(value, "bounded") == 0)
                 requested = ResearchVariant::Bounded;
             else {
-                opserr << "RIVASAND02 -researchVariant requires consistent or bounded" << endln;
+                opserr << "RIVASAND02 -researchVariant requires none, consistent or bounded" << endln;
                 return 0;
             }
-            if (variant != ResearchVariant::NoneSelected && variant != requested) {
+            if (variant && *variant != requested) {
                 opserr << "RIVASAND02 conflicting -researchVariant values" << endln;
                 return 0;
             }
@@ -183,14 +204,13 @@ createRIVASAND02Material(bool branchReversalResearch)
             count = 1;
             if (OPS_GetDoubleInput(&count, &requested) < 0 ||
                 !std::isfinite(requested) || requested < 0.0 ||
-                (reversalGuardSpecified && requested != reversalGuard)) {
+                (reversalGuard && requested != *reversalGuard)) {
                 opserr << "WARNING RIVASAND02 -reversalGuard requires a finite "
                        << "nonnegative value; conflicting duplicates are not allowed"
                        << endln;
                 return 0;
             }
             reversalGuard = requested;
-            reversalGuardSpecified = true;
         } else if (std::strcmp(option, "-pResidual") == 0) {
             count = 1;
             if (OPS_GetDoubleInput(&count, &residualPressure) < 0 ||
@@ -260,20 +280,20 @@ createRIVASAND02Material(bool branchReversalResearch)
                << endln;
         return 0;
     }
-    if (variant != ResearchVariant::NoneSelected && reversalType != 3) {
-        opserr << "RIVASAND02 -researchVariant requires -reversalType 3" << endln;
+    if (variant && *variant != ResearchVariant::NoneSelected && reversalType != 3) {
+        opserr << "RIVASAND02 consistent and bounded require -reversalType 3" << endln;
         return 0;
     }
-    if (tangentType >= 2 && variant == ResearchVariant::NoneSelected) {
-        opserr << "RIVASAND02 directional tangents require -researchVariant" << endln;
+    if (tangentType && *tangentType >= 2 &&
+        variant.value_or(defaultVariant(reversalType)) == ResearchVariant::NoneSelected) {
+        opserr << "RIVASAND02 directional tangents require the bounded or consistent variant" << endln;
         return 0;
     }
     if (reversalType != 1 && reversalLatch) {
-        opserr << "RIVASAND02 -reversalType " << reversalType
-               << " requires reversal latch disabled" << endln;
+        opserr << "RIVASAND02 -reversalLatch requires -reversalType 1" << endln;
         return 0;
     }
-    if (reversalGuard > 0.0 && reversalType != 3) {
+    if (reversalGuard && *reversalGuard > 0.0 && reversalType != 3) {
         opserr << "RIVASAND02 positive -reversalGuard requires -reversalType 3"
                << endln;
         return 0;
@@ -290,7 +310,7 @@ createRIVASAND02Material(bool branchReversalResearch)
         values[5], values[6], values[7], values[8], values[9], values[10], values[11],
         rho, fixedSubsteps, stressScale, pMin, tangentPressureFloor,
         residualPressure, geostaticAdmission, stage, initialStress,
-        branchReversalResearch, reversalType, reversalGuard, variant);
+        branchReversalResearch, reversalType, reversalGuard, variant, tangentType);
     if (material == 0 || !material->isValid()) {
         opserr << "WARNING invalid RIVASAND02 material with tag "
                << tag << endln;
@@ -300,7 +320,6 @@ createRIVASAND02Material(bool branchReversalResearch)
     material->setReversalLatch(reversalLatch);
     material->setFieldBiasMeanCorrection(biasVolumeMode == 2);
     material->setBiasReversibleVolumeEnabled(biasVolumeMode != 1);
-    material->setTangentType(tangentType);
     return material;
 }
 
@@ -322,8 +341,8 @@ RIVASAND02::RIVASAND02(
     double rho, int fixedSubsteps, double stressScale, double pMin,
     double tangentPressureFloor, double residualPressure,
     bool geostaticAdmission, int initialStage, const Vector &initialStress,
-    bool branchReversalResearch, int reversalType, double reversalGuard,
-    ResearchVariant variant)
+    bool branchReversalResearch, int reversalType, std::optional<double> reversalGuard,
+    std::optional<ResearchVariant> variant, std::optional<int> tangentType)
     : NDMaterial(tag, branchReversalResearch ?
           ND_TAG_RIVASAND02BranchReversalResearch : ND_TAG_RIVASAND02),
       mDr(Dr), mG0(G0), mRho(rho), mStressScale(stressScale),
@@ -332,8 +351,8 @@ RIVASAND02::RIVASAND02(
       mInitialStage(initialStage), mValid(true),
       mGeostaticAdmission(geostaticAdmission),
       mBranchReversalResearch(branchReversalResearch),
-      mReversalType(reversalType == 0 ? (branchReversalResearch ? 2 : 1) : reversalType),
-      mReversalGuard(reversalGuard),
+      mReversalType(reversalType == 0 ? defaultReversalType(branchReversalResearch) : reversalType),
+      mReversalGuard(reversalGuard.value_or(defaultGuard(mReversalType))),
       mReversalLatch(false), mLatchValid(false), mLatchedReversal(0),
       mInitialStress(6), mCommittedStrain(6), mTrialStrain(6),
       mCommittedStress(6), mTrialStress(6), mTangent(6, 6),
@@ -343,7 +362,7 @@ RIVASAND02::RIVASAND02(
     mInitialStress.Zero();
     if (initialStress.Size() == 6) mInitialStress = initialStress;
     setReferenceParameters();
-    mParameters.variant = variant;
+    mParameters.variant = variant.value_or(defaultVariant(mReversalType));
     if (pMin > 0.0) mParameters.base.p_min = pMin;
     mParameters.base.p_residual = residualPressure;
     mTangentPressureFloor = tangentPressureFloor > 0.0 ?
@@ -353,9 +372,9 @@ RIVASAND02::RIVASAND02(
     setMaterialParameters(G0, M, kd, h, m, zeta, eMax, eMin, Q, R, nG);
 
     if (mReversalType < 1 || mReversalType > 3 ||
-        (variant != ResearchVariant::NoneSelected &&
-         (mReversalType != 3 || (variant != ResearchVariant::Consistent &&
-                                 variant != ResearchVariant::Bounded))) ||
+        (mParameters.variant != ResearchVariant::NoneSelected &&
+         (mReversalType != 3 || (mParameters.variant != ResearchVariant::Consistent &&
+                                 mParameters.variant != ResearchVariant::Bounded))) ||
         !std::isfinite(mReversalGuard) || mReversalGuard < 0.0 ||
         (mReversalGuard > 0.0 && mReversalType != 3) ||
         (mBranchReversalResearch && mReversalType != 2) ||
@@ -376,8 +395,12 @@ RIVASAND02::RIVASAND02(
     const double bulk = mMaterial.E_ref/(3.0*(1.0-2.0*mParameters.base.nu));
     buildTangent(bulk, shear, mInitialTangent);
     revertToStart();
+    if (mValid && setTangentType(tangentType.value_or(defaultTangent(mParameters.variant))) < 0)
+        mValid = false;
 }
 
+// The object broker constructs an empty receiver for the type-1 checkpoint
+// format. Type 3 has no channel format and must start from fresh input.
 RIVASAND02::RIVASAND02(bool branchReversalResearch)
     : NDMaterial(0, branchReversalResearch ?
           ND_TAG_RIVASAND02BranchReversalResearch : ND_TAG_RIVASAND02),

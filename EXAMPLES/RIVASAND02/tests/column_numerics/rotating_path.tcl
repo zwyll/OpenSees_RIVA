@@ -4,12 +4,12 @@ set out [lindex $argv 1]
 file mkdir $out
 set summary [open "$out/summary.csv" w]
 puts $summary "material,vertical_rate,steps_per_cycle,reversals,final_tau_kPa"
-foreach material {RIVASAND02 RIVASAND02BranchReversalResearch} {
+foreach {material rule} {RIVASAND02 1 RIVASAND02BranchReversalResearch 2} {
     foreach vertical {0.0 0.0001} {
         foreach steps {128 512 2048 8192} {
             wipe
             model BasicBuilder -ndm 3 -ndf 4
-            nDMaterial $material 1 0.90 900 1.25 1.125 122.44207260468994 0.945 0.025 0.78 0.51 4 4 0.65 -stage 1 -initialStress -100 -100 -100 0 0 0 -nSub 4 -noBiasVolume
+            nDMaterial $material 1 0.90 900 1.25 1.125 122.44207260468994 0.945 0.025 0.78 0.51 4 4 0.65 -stage 1 -initialStress -100 -100 -100 0 0 0 -nSub 4 -noBiasVolume -reversalType $rule
             foreach {n x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {
                 node $n $x $y $z
             }

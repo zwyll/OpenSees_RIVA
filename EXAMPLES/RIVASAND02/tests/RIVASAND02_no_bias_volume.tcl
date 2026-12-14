@@ -42,7 +42,7 @@ wipe
 model BasicBuilder -ndm 3 -ndf 3
 nDMaterial RIVASAND02 8021 \
     $Dr 483.48301127222084 1.25 1.125 122.44207260468994 0.945 0.025 \
-    0.78 0.51 10.0 1.5 0.65 -stressScale 1.0 -noBiasVolume
+    0.78 0.51 10.0 1.5 0.65 -stressScale 1.0 -reversalType 1 -noBiasVolume
 makeBrick 8021
 set copiedFlag [lindex [eleResponse 1 material 1 noBiasVolume] 0]
 if {$copiedFlag != 1.0} {

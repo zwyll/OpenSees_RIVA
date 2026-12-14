@@ -53,9 +53,11 @@ along a loading branch, so gradually rotating increment directions can still
 register reversal. Physical parameters are unchanged.
 
 This changes constitutive event handling and remains a **research successor**.
-Without an explicit selector, `RIVASAND02` retains its previous event rule
-and restart format. See [the selector documentation](README.md) for all three
-rules. The research command rejects `-reversalLatch`. Its `sendSelf` and
+To reproduce this comparison, select `-reversalType 1` for the previous
+event rule and `-reversalType 2` for the branch-reference rule. The current
+`RIVASAND02` default is guarded type 3 with the bounded variant. See
+[the selector documentation](README.md) for migration and restart options.
+The research command rejects `-reversalLatch`. Its `sendSelf` and
 `recvSelf` reject database save/restore and channel transfer, including
 partitioned execution that needs material serialization: six historical state
 slots now have different meanings. Start research cases from initialization.

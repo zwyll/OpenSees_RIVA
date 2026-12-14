@@ -36,13 +36,16 @@ foreach name {RIVASand RIVASAND02} {
     if {![catch {nDMaterial $name 1 .663 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65}]} {
         error "$name accepted obsolete eleven-value input"
     }
+    # Checkpoint transfer is supported only for reversal type 1 in RIVASAND02.
+    set restartOptions {}
+    if {$name eq "RIVASAND02"} {set restartOptions {-reversalType 1}}
     foreach g0 [list 350.0 $g0ref 700.0] {
         foreach scale {1.0 1000.0} {
             wipe
             model BasicBuilder -ndm 3 -ndf 3
             set initial [list [expr {-19.4*$scale}] [expr {-19.4*$scale}] [expr {-40.0*$scale}] 0 0 0]
             nDMaterial $name 1 .66296296296296309 $g0 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65 \
-                -nSub 4 -stressScale $scale -stage 0 -initialStress {*}$initial
+                -nSub 4 -stressScale $scale -stage 0 -initialStress {*}$initial {*}$restartOptions
             # A second tag must not overwrite the first tag's stiffness.
             nDMaterial $name 2 .663 250.0 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65 -stressScale $scale
             foreach {tag x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {
@@ -89,7 +92,7 @@ foreach {emax emin} {.78 .51 .819 .51 .78 .49 .819 .49} {
     wipe
     model BasicBuilder -ndm 3 -ndf 3
     set drref [expr {($emax-.601)/($emax-$emin)}]
-    nDMaterial RIVASAND02 1 $drref 700 1.25 1.125 122.44207260468994 .945 .025 $emax $emin 10 1.5 .65
+    nDMaterial RIVASAND02 1 $drref 700 1.25 1.125 122.44207260468994 .945 .025 $emax $emin 10 1.5 .65 -reversalType 1
     foreach {tag x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {
         node $tag $x $y $z
         fix $tag 1 1 1

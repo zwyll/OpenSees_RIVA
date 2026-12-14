@@ -5,7 +5,7 @@ file mkdir $out
 proc cube {latch} {
     wipe
     model BasicBuilder -ndm 3 -ndf 4
-    set command {nDMaterial RIVASAND02 1 0.90 900 1.25 1.125 122.44207260468994 0.945 0.025 0.78 0.51 4 4 0.65 -rho 2.073519843851659 -nSub 20 -stage 1 -initialStress -100 -100 -100 0 0 0 -noBiasVolume}
+    set command {nDMaterial RIVASAND02 1 0.90 900 1.25 1.125 122.44207260468994 0.945 0.025 0.78 0.51 4 4 0.65 -rho 2.073519843851659 -nSub 20 -stage 1 -initialStress -100 -100 -100 0 0 0 -noBiasVolume -reversalType 1}
     if {$latch} { lappend command -reversalLatch }
     {*}$command
     foreach {n x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {

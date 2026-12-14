@@ -9,7 +9,7 @@ foreach name {RIVASand RIVASAND02} {
             set bias [expr {$kind eq "biasedUP"?10.0:0.0}]
             model BasicBuilder -ndm 3 -ndf [expr {$up?4:3}]
             set opts {}
-            if {$name eq "RIVASAND02"} { lappend opts -reversalLatch }
+            if {$name eq "RIVASAND02"} { lappend opts -reversalType 1 -reversalLatch }
             nDMaterial $name 1 .663 483.48301127222084 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65 \
                 -TanType $type -nSub 4 -rho 1.8 -stage 0 -initialStress -19.4 -19.4 -40 0 0 $bias {*}$opts
             foreach {tag x y z} {1 0 0 0 2 1 0 0 3 1 1 0 4 0 1 0 5 0 0 1 6 1 0 1 7 1 1 1 8 0 1 1} {

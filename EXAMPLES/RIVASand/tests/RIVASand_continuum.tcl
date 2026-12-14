@@ -13,7 +13,7 @@ proc setup {name type scale dr bias nsub mode {floor .5065}} {
     model BasicBuilder -ndm 3 -ndf 3
     set options {}
     if {$type>=0} { lappend options -TanType $type }
-    if {$name eq "RIVASAND02"} { lappend options -BiasVolume $mode -reversalLatch }
+    if {$name eq "RIVASAND02"} { lappend options -BiasVolume $mode -reversalType 1 -reversalLatch }
     nDMaterial $name 1 $dr 483.48301127222084 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65 \
         -nSub $nsub -stressScale $scale -stage 1 -tangentPMin [expr {$floor*$scale}] \
         -initialStress [expr {-19.4*$scale}] [expr {-19.4*$scale}] [expr {-40*$scale}] 0 0 [expr {$bias*40*$scale}] {*}$options
@@ -84,6 +84,7 @@ if {[llength $argv]} {
 foreach name {RIVASand RIVASAND02} {
     foreach tail {{-TanType -1} {-TanType 2} {-TanType .5} {-TanType NaN} {-TanType Inf} {-TanType} {-TanType 0 -TanType 1}} {
         wipe; model BasicBuilder -ndm 3 -ndf 3
+        if {$name eq "RIVASAND02"} {set tail [concat {-reversalType 1} $tail]}
         if {![catch {nDMaterial $name 1 .663 483.48301127222084 1.25 1.125 122.44207260468994 .945 .025 .78 .51 10 1.5 .65 {*}$tail}]} {
             error "$name accepted invalid option $tail"
         }

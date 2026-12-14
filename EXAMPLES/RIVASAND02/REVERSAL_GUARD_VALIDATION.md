@@ -1,21 +1,23 @@
-# Opt-in type-3 reversal eligibility guard
+# Type-3 reversal eligibility guard
 
 Branch `research/rivasand02-reversal-guard` starts from
 `d88a1123d90c065bedc9f7f30f0ac652281bee19` on
 `research/rivasand02-column-numerics`. It exposes the previously isolated
-small-loading guard as a per-material option. The default remains off.
+small-loading guard as a per-material option. The guard was off by default in that study.
 This is an unaccepted RIVASAND02 research successor event rule.
 
 ## Usage
 
-Append these options to an existing complete material definition:
+Current `RIVASAND02` defaults to the bounded type-3 material with a guard of
+0.0001 and tangent 3. For the original guard study use the earlier type-3
+material with explicit settings.
 
 ```tcl
--reversalType 3 -reversalGuard 0.0001
+-reversalType 3 -researchVariant none -reversalGuard 0.0001 -TanType 0
 ```
 
-`-reversalGuard 0` or omission preserves the literal type-3 criterion.
-Positive values require type 3; zero is allowed with every type. The
+Set `-reversalGuard 0` on that command for the literal unguarded rule.
+Positive values require type 3. Zero is allowed with every type. The
 threshold is dimensionless and uses the material's admitted pressure scale,
 so it does not need rescaling between Pa and kPa models. It controls the
 minimum deviatoric-stress excursion accumulated since the last reversal.
@@ -48,7 +50,7 @@ The guard checks cover invalid inputs, material copying, reset, coexistence
 of guarded and unguarded materials, suppression of tiny-cycle events,
 retention of finite-cycle reversals, rollback and replacement of speculative
 trials, and at most one event per host increment at nSub 1/4/16/40. The
-existing tests continue to check both tangent options, the other reversal
+existing tests also check the tangent options, the other reversal
 rules, stage activation, bias-volume options, G0 input, type-1 restart,
 SSPbrickUP material-failure propagation and trial-stiffness damping.
 
@@ -115,7 +117,7 @@ implicit convergence remained unresolved; the finest explicit timestep
 comparison narrowly failed its sensor-PGA screen. Some calibrated biased
 CDSS paths also changed before their stress-control failure, and measured
 free-field fit did not improve. Consequently `0.0001` is a tested research
-setting, not a recommended default or a newly accepted calibration.
+setting for that comparison. The results predate the bounded default.
 
 Failure propagation and the restored trial-stiffness damping are inherited
 unchanged from the parent branch. The earlier committed-stiffness damping

@@ -1,7 +1,10 @@
 # Optional continuum backbone tangent — 2026-09-11
 
-Both `RIVASand` and `RIVASAND02` accept `-TanType 0|1`. Omitted/0 preserves
-the elastic default; 1 requests the safeguarded continuum elastoplastic
+This study used type 1 for `RIVASAND02`. Specify `-reversalType 1` to
+reproduce it. See [current defaults](../RIVASAND02/README.md) for new decks.
+
+Both `RIVASand` and `RIVASAND02` accept `-TanType 0|1`. In this study
+0 was the elastic default. Mode 1 requests the safeguarded continuum elastoplastic
 backbone tangent. Required inputs, stress integration, calibration, kernel
 histories, and the 02 BiasVolume/reversalLatch settings are unchanged.
 The implementation is on `research/rivasand-continuum-tangent`, based on

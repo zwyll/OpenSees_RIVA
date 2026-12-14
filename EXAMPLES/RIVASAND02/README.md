@@ -5,8 +5,20 @@
 identifies this successor; it does not refer to the historical PJ-Liq V2 model.
 The original `RIVASand` material remains available separately.
 
-The opt-in `-reversalType` selects the earlier, loading-branch-reference,
-or host-increment UMAT-type reversal rule. Types 2 and 3 are research modes.
+**Default change.** New `RIVASAND02` materials use the following settings
+when the four options are omitted. The same defaults apply when using
+`-reversalType 3` alone.
+
+```tcl
+-researchVariant bounded -reversalType 3 -reversalGuard 0.0001 -TanType 3
+```
+
+Existing decks that relied on omitted options can give different results.
+For the previous type-1 defaults, specify `-reversalType 1`. Use this option
+also for `-reversalLatch` or checkpoint continuation. The new default requires
+fresh initialization. Substep count, bias volume and physical inputs remain
+independent of these four settings.
+
 The separately named built-in `RIVASAND02BranchReversalResearch` remains
 available and is equivalent to `RIVASAND02 -reversalType 2`.
 See [column numerical corrections and validation](COLUMN_NUMERICS_VALIDATION.md)
@@ -17,12 +29,12 @@ The old command RIVASandIntermediateBiasResearch is no longer registered.
 The current command requires twelve material values: insert dimensionless
 G0 immediately after Dr (reference: 483.48301127222084). Pre-G0 inputs and databases
 are incompatible; rerun initialization. The 139-value kernel history remains
-revision 4, but its adapter now serializes G0 plus an input revision marker
-(183 values total). Existing stage behavior and BiasVolume options are unchanged.
+revision 4. For type 1 the adapter serializes G0 and an input revision
+marker (183 values total). Existing stage behavior and BiasVolume options are unchanged.
 Custom eMax/eMin also refresh the material-specific reference density,
 matching the corrected Hercules implementation.
 The read-only material response `referenceRelativeDensity` reports that
-derived calibration anchor; it survives material copies and database restart.
+derived calibration anchor. It survives copies and type-1 database restart.
 
 See [G0 input migration and verification](G0_INPUT_VALIDATION.md) for the
 completed checks and the regression command for both material generations.
@@ -46,7 +58,7 @@ nDMaterial RIVASAND02 tag Dr G0 M kd h m zeta \
     <-rho value> <-nSub integer> <-stressScale value> \
     <-pMin value> <-tangentPMin value> <-TanType 0|1|2|3> <-pResidual value> \
     <-geostaticAdmission> <-reversalType 1|2|3> <-reversalLatch> \
-    <-reversalGuard value> <-researchVariant consistent|bounded> \
+    <-reversalGuard value> <-researchVariant none|consistent|bounded> \
     <-BiasVolume 0|1|2> \
     <-stage 0|1|2> \
     <-initialStress sxx syy szz sxy syz sxz>
@@ -69,43 +81,42 @@ nDMaterial RIVASAND02 8001 \
 
 Use `-stressScale 1.0` when the OpenSees stress unit is kPa and
 `-stressScale 1000.0` when it is Pa. `-nSub` selects fixed constitutive
-substeps per host strain increment.
+substeps per host strain increment and defaults to 1.
 
 `-reversalType` is an integer selected at material creation:
 
 | Value | Reversal rule |
 |---|---|
-| `1` (default) | Earlier model: compare the trial strain-increment direction with the preceding committed increment direction |
-| `2` | Reversal-reference research model: compare against accumulated loading-branch strain |
-| `3` | UMAT-type research model: evaluate the stress-ratio predictor rule once for the full trial increment |
+| `1` | Compare the trial strain-increment direction with the preceding committed increment direction |
+| `2` | Compare against accumulated loading-branch strain |
+| `3` (default) | Evaluate the stress-ratio predictor rule once for the full trial increment |
 
 All three make one decision before constitutive substepping and apply any
 reversal reset in the first substep. With the latch disabled, each Newton
-trial recomputes that decision from the committed material state. This does
-not freeze the decision across Newton iterations. Without `-researchVariant`,
-type 3 uses strain-based initialization until cyclic activation, followed
-by the literal UMAT-type rule unless the eligibility guard is enabled.
+trial recomputes that decision from the committed material state.
 
-Existing `RIVASAND02` inputs retain type 1. The older
-`RIVASAND02BranchReversalResearch` command retains type 2 and accepts only
-`-reversalType 2` if the option is supplied explicitly. Identical repeated
-selections are allowed; conflicting, missing, fractional, and out-of-range
-values are rejected. The selection cannot be changed with `updateParameter`.
+Explicit `-reversalType 1` or `-reversalType 2`
+selects the corresponding earlier material with variant `none`, guard 0 and
+tangent 0 unless overridden by compatible options. For an earlier unguarded
+type-3 deck use `-reversalType 3 -researchVariant none -reversalGuard 0 -TanType 0`.
+For a guarded legacy type-3 deck use `none` and supply the original guard and
+tangent. An explicit `-reversalGuard 0` alone disables only the excursion guard.
+
+`RIVASAND02BranchReversalResearch` retains type 2. Options may appear in
+any order. Repeating an identical value is allowed. Conflicting, missing
+and out-of-range values are rejected. The reversal selector is fixed at creation.
 
 Material copies retain the selection. Query it using
 `eleResponse $eleTag reversalType` for `SSPbrickUP`, or
 `eleResponse $eleTag material 1 reversalType` for `bbarBrick`.
 Type 1 retains its existing database format and latch support. Types 2 and 3
-reject `-reversalLatch` and disable checkpoint/channel transfer; they must
+reject `-reversalLatch` and disable checkpoint/channel transfer. They must
 be rerun from initialization. Their calibration, mesh/timestep objectivity,
 and coupled-analysis convergence remain research limitations. Selecting
 a reversal rule does not select or modify element damping.
 
-`-reversalGuard value` adds an opt-in eligibility guard to type 3.
-Its default is `0` (off), preserving
-all three existing reversal rules. A positive, finite, dimensionless value
-is accepted only with `-reversalType 3`. For the tested research setting,
-append `-reversalType 3 -reversalGuard 0.0001` to a complete material command.
+The default `-reversalGuard` is 0.0001 for type 3 and 0 for types 1 and 2.
+Only type 3 accepts a positive value. The threshold is dimensionless.
 The value sets the minimum pressure-normalized stress excursion since the
 last reversal before another event is eligible. The inherited tiny-strain
 cutoff also applies when the guard is enabled. It is evaluated once per
@@ -120,33 +131,33 @@ switching in tested cases but does not establish full-duration convergence,
 mesh/timestep independence or a better experimental fit. See
 [guard usage and validation](REVERSAL_GUARD_VALIDATION.md).
 
-### Optional type-3 research variants
+### Type-3 variants
 
-Omitting `-researchVariant` preserves the existing material response, including
-for guarded type 3. The examples below give the reversal and integration
-options used in each analysis. Set other inputs such as density, initial
-stress and bias volume separately. The variant selector leaves the guard,
-tangent and substep count under user control.
+`bounded` is the default. `consistent` selects the alternative cyclic stiffness
+law. Both default to `-TanType 3`. `none` restores the earlier type-3 material
+and defaults to `-TanType 0`. The following application examples all use
+the four default settings above. Specify density, initialization, pressure
+and bias-volume options separately.
 
-| Analysis | Options |
+| Analysis | Material substeps |
 |---|---|
-| Cyclic direct simple shear (CDSS) | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 3 -nSub 20` |
-| Explicit free-field column | `-reversalType 3 -reversalGuard 0.0001 -researchVariant consistent -TanType 3 -nSub 1` |
-| LEAP sloping ground | `-reversalType 3 -reversalGuard 0.0001 -researchVariant bounded -TanType 3 -nSub 4` |
+| Cyclic direct simple shear (CDSS) | `-nSub 20` |
+| Explicit free-field column | `-nSub 1` |
+| LEAP sloping ground | `-nSub 4` |
 
-Both variants use the initial void ratio to establish relative density and
+`consistent` and `bounded` use the initial void ratio to establish relative density and
 revise cyclic loading under static shear bias. Both check the loading branch
 even with a zero excursion guard. A positive guard also allows the preceding
 cycle to raise the minimum excursion in loose sand. The `bounded` variant
 additionally limits cyclic shear stiffness degradation as plastic strain
 accumulates after the first cyclic reversal.
 
-The selection is per material and requires explicit `-reversalType 3`.
+Both variants require reversal type 3, which may be implicit.
 Start from fresh initialization. Both variants reject `-reversalLatch` and
 checkpoint or channel transfer. Check mesh and timestep sensitivity for
 each application, especially permanent displacement in sloping ground.
 
-Query `researchVariant` like `reversalType`. It returns 0 when omitted,
+Query `researchVariant` like `reversalType`. It returns 0 for `none`,
 1 for `consistent` and 2 for `bounded`. The 139-value `state` response keeps
 its existing layout. For `bounded`, record `flowPath` and `flowActivation`
 separately to track the accumulated plastic path and the active fraction
@@ -154,20 +165,20 @@ of the limiting stiffness reduction.
 
 ### Tangent options
 
-Only the two research variants accept `-TanType 2` and `-TanType 3`.
+Only `bounded` and `consistent` accept `-TanType 2` and `-TanType 3`.
 Both use a directional tangent during cyclic loading. Type 3 also uses
 the committed branch direction when the trial deviatoric increment is
-negligible. The tangent selection is independent of the reversal rule.
+negligible. An explicit tangent choice does not select a reversal rule.
 
-`-TanType 0` (default) preserves the elastic tangent. `-TanType 1` selects
+`-TanType 0` preserves the elastic tangent. `-TanType 1` selects
 the safeguarded continuum elastoplastic backbone tangent, including the
 mapping/backstress branch. It does not change stress integration or any
 BiasVolume mode, and it is not a fully consistent algorithmic tangent of
 the research overlays/substeps. Stage 0 and the initial tangent remain
-elastic. Use a nonsymmetric-capable system solver. The selector and
-committed tangent-activity flag survive copying/restart in adapter revision
-2; the 139-value kernel state remains revision 4. The reader also accepts
-the preceding G0-aware adapter-revision-1 checkpoints as elastic mode 0.
+elastic. Use a nonsymmetric-capable system solver. With reversal type 1,
+adapter revision 2 preserves the tangent selector and committed tangent
+activity on restart. The 139-value kernel state remains revision 4. The
+reader also accepts G0-aware revision-1 checkpoints as elastic mode 0.
 See [usage and safeguards](../RIVASand/RIVASand_USER_GUIDE.md#tangent-and-convergence-considerations)
 and [validation](../RIVASand/CONTINUUM_TANGENT_VALIDATION.md).
 
@@ -175,8 +186,7 @@ With `-reversalType 3` and `-TanType 0` or `-TanType 3`, the adapter can
 reuse a successful nonlinear trial if all six total strain components
 match bit for bit on the same material instance. The cached response
 includes the tangent. Commit, rollback, reset, a failed total strain trial,
-a change of settings or a material copy ends reuse. The default tangent
-remains 0. Type 3 requires one of the two research variants.
+a change of settings or a material copy ends reuse.
 
 ### Bias volume and reversal latch
 
@@ -196,8 +206,8 @@ including `-BiasVolume 1 -noBiasVolume`; requesting different modes is an
 error regardless of argument order. Values outside 0--2, fractional values,
 and missing values are rejected.
 
-The selected mode survives material copying and database `save`/`restore`
-through the existing revision-4 configuration flags. Query it for a
+Material copies preserve the selected bias-volume mode. Type 1 also saves
+it through the existing revision-4 configuration flags. Query it for a
 `bbarBrick` integration point with:
 
 ```tcl
@@ -212,8 +222,7 @@ research analyses. It makes one host-level reversal decision on the first
 accepted material evaluation of a load step and reuses that decision during
 subsequent Newton trial evaluations. The transient decision is cleared on
 commit, revert, and restart; the enabled setting is preserved by material
-copying and `sendSelf`/`recvSelf`. The option is disabled by default, so the
-accepted constitutive histories remain unchanged. Because the decision is
+copying and `sendSelf`/`recvSelf`. The latch is disabled by default. Because the decision is
 tied to the first accepted Newton trial, timestep and iteration-path
 objectivity must still be demonstrated for a complete boundary-value problem
 before treating it as a production default.
@@ -256,20 +265,20 @@ modify.
 For a controlled research comparison using the field correction, select:
 
 ```tcl
-lappend matCmd -geostaticAdmission -reversalLatch -BiasVolume 2
+lappend matCmd -reversalType 1 -geostaticAdmission -reversalLatch -BiasVolume 2
 ```
 
 For a diagnostic rerun that completely disables the inherited biased-volume
 target, use instead:
 
 ```tcl
-lappend matCmd -geostaticAdmission -reversalLatch -BiasVolume 1
+lappend matCmd -reversalType 1 -geostaticAdmission -reversalLatch -BiasVolume 1
 ```
 
 The `-fieldBiasVolume` option retains the calibrated oscillatory pressure
 wave; `-noBiasVolume` disables the whole reversible biased-volume target.
 They cannot be combined. Select `-BiasVolume 0` (or omit the selector) for
-the original research response. `-reversalLatch` remains an independent,
+the original bias-volume behavior. `-reversalLatch` remains an independent,
 opt-in option.
 
 Without `-geostaticAdmission`, the conventional two-stage sequence is
@@ -326,7 +335,7 @@ The standalone replay in `tests/RIVASAND02NativeReplay.cpp`
 compares the allocation-free native kernel against the private six-history
 handoff oracle without using Python at runtime.
 
-The restart test enables `-reversalLatch` and `-fieldBiasVolume` and verifies
+The restart test selects type 1 and enables `-reversalLatch` and `-fieldBiasVolume` and verifies
 that both an element material copy and a material reconstructed through
 `sendSelf`/`recvSelf` retain both settings. The standalone state-contract test
 additionally checks that automatic detection is unchanged, that a forced
@@ -337,7 +346,7 @@ The no-bias-volume test verifies that the switch is off by default and that
 the enabled setting survives both the element material copy and
 `sendSelf`/`recvSelf`.
 
-The mode-selector test compares cyclic stress and complete state histories
+The type-1 mode-selector test compares cyclic stress and complete state histories
 for modes 0, 1, and 2 against their previous inputs, checks restart continuation
 for every mode, and rejects malformed or conflicting mode selections.
 
@@ -352,8 +361,8 @@ c++ -std=c++17 -O2 \
 
 The state-contract test also checks once-per-increment reversal scheduling
 at nSub = 1, 4, 16, and 40 for all three reversal types. The column regression
-runner includes `reversal_types.tcl`, which checks selector parsing, default
-and alias equivalence, material copies, full-state rollback, replacement of
+runner includes `reversal_types.tcl`, which checks selector parsing, implicit
+and explicit bounded response equivalence, type-2 alias equivalence, material copies, full-state rollback, replacement of
 speculative trials, tangent-choice independence of prescribed stress/state
 histories, and the research-mode restrictions. See
 [the column validation instructions](COLUMN_NUMERICS_VALIDATION.md) to run
