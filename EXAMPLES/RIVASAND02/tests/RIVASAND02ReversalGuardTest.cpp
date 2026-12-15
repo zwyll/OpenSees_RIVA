@@ -13,7 +13,8 @@ static bool same(const riva_ib_state_t &a, const riva_ib_state_t &b) {
     double av[RIVA_IB_STATE_VALUE_COUNT], bv[RIVA_IB_STATE_VALUE_COUNT];
     riva_ib_state_values(&a,av); riva_ib_state_values(&b,bv);
     for (int i=0;i<RIVA_IB_STATE_VALUE_COUNT;++i) if (av[i]!=bv[i]) return false;
-    return a.base.initialized==b.base.initialized &&
+    return a.branch_backtrack==b.branch_backtrack &&
+        a.base.initialized==b.base.initialized &&
         a.base.geostatic_admitted==b.base.geostatic_admitted;
 }
 int main() {
@@ -40,6 +41,44 @@ int main() {
     require(riva_ib_host_stress_ratio_reversal(&p,&m,&boundary,{0,0,0,0,0,1e-14},threshold*.999)==0,"strain deadband");
     auto inactive=boundary; inactive.base.cyclic_phase_active=0;
     require(riva_ib_host_stress_ratio_reversal(&p,&m,&inactive,deps,threshold*.999)==0,"inactive guard event");
+
+    // Test the decision separately from the loading path. Only strain
+    // accumulated before this trial can confirm an automatic reversal.
+    auto transition=p;
+    transition.variant=ResearchVariant::Transition;
+    auto biased=boundary;
+    biased.initial_relative_density_value=.663;
+    biased.base.static_bias_index=.65;
+    biased.base.last_host_deviatoric_strain_direction=riva_scale(deps,-100.);
+    require(riva_ib_branch_weight(&transition,&biased)>0.0,"inactive biased branch");
+    auto other=transition;
+    other.variant=ResearchVariant::Bounded;
+    require(riva_ib_branch_weight(&other,&biased)==0.0,"bounded branch changed");
+    for (double density: {.4,.9}) {
+        auto outside=biased;
+        outside.initial_relative_density_value=density;
+        require(riva_ib_branch_weight(&transition,&outside)==0.0,"density outside range");
+    }
+    auto level=biased;
+    level.base.static_bias_index=0.;
+    require(riva_ib_branch_weight(&transition,&level)==0.0,"zero bias");
+    auto trial=[&](riva_ib_state_t state,int decision,double guard) {
+        require(riva_ib_update_material_reversal_ex(&transition,&m,deps,4,
+            &state,nullptr,nullptr,decision,3,guard),"biased trial");
+        return state;
+    };
+    const int count=biased.base.reversals;
+    const auto waiting=trial(biased,-1,1e-4);
+    require(waiting.base.reversals==count && waiting.branch_backtrack>0.,
+            "premature reversal or missing return strain");
+    require(same(waiting,trial(biased,-1,1e-4)),"repeated trials changed return strain");
+    require(trial(biased,-1,0.).base.reversals==count+1,"zero guard delayed reversal");
+    require(trial(biased,1,1e-4).base.reversals==count+1,"forced reversal ignored");
+    biased.branch_backtrack=.001;
+    require(trial(biased,0,1e-4).base.reversals==count,"forced continuation ignored");
+    const auto confirmed=trial(biased,-1,1e-4);
+    require(confirmed.base.reversals==count+1 && confirmed.branch_backtrack==0.,
+            "confirmed reversal did not reset return strain");
 
     for (int nsub: {1,4,16,40}) {
         for (double amplitude: {1e-10,.003}) {

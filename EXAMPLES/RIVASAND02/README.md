@@ -156,7 +156,17 @@ accumulates after the first cyclic reversal.
 Use `-researchVariant transition` for the experimental cyclic volume update.
 It retains the bounded stiffness response and changes cyclic contraction,
 dilation recovery and reloading. The selector applies to one material at a time.
-It requires no environment variables. An explicit example for Ottawa F65 is
+It requires no environment variables. In the current version, transition also
+tracks unloading under static shear at intermediate relative densities. With
+a positive reversal guard, a brief change of direction can be rejected until
+sufficient opposing strain has accumulated in accepted steps. The first
+excursion and subsequent strain accumulation can differ from results at
+revision 796744737. A zero guard disables the extra reversal check only.
+Omitting the variant still selects bounded with the default reversal type.
+
+The placement of reversals can depend on the loading increment. Check both
+the increment and the material substep count for the intended loading path.
+An explicit example for Ottawa F65 is
 
 ```tcl
 nDMaterial RIVASAND02 1 0.662963 483.48301127222084 1.25 1.125 92 0.945 0.025 \
